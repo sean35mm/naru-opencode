@@ -11,3 +11,4 @@ coverage/
 docs/node_modules/
 docs/dist/
 docs/.astro/
+/.amp/portals/
