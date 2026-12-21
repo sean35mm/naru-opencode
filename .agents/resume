@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tools="$HOME/.local/share/naru-tools/node_modules"
+mkdir -p "$HOME/.local/bin"
+for binary in node-linux-x64/bin/node @oven/bun-linux-x64/bin/bun @opencode/cli-linux-x64/bin/opencode; do
+  target="$HOME/.local/bin/${binary##*/}"
+  if [[ ! "$target" -ef "$tools/$binary" ]]; then
+    test -x "$tools/$binary"
+    ln -sfn "$tools/$binary" "$target"
+  fi
+done
