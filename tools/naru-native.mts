@@ -2,7 +2,7 @@
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultNativeConfigRoot, installNative, nativeModelProfile, nativeModels, uninstallNative, validateNativeExecutable, verifyNativeHostVersion } from './naru-lib/native-install.mjs';
-import { boundedResponseJson, fetchHostCatalogue, startHostServer } from './naru-lib/host-process.mjs';
+import { fetchHostCatalogue, fetchHostIntegrations, startHostServer } from './naru-lib/host-process.mjs';
 import { configureWorkers, selectValidModels, TerminalWizardPrompt, WizardCancelled } from './naru-lib/configure-wizard.mjs';
 import { projectOc2NativeAgents } from './naru-lib/oc2-native-projection.mjs';
 import { manageModels, selections } from './naru-lib/model-updates.mjs';
@@ -62,9 +62,7 @@ export async function runNative(argv: string[], sourceRoot: string): Promise<voi
                 catalogue = await fetchHostCatalogue(server.url, process.cwd(), server.headers);
                 if (command === 'configure') {
                     try {
-                        const response = await fetch(`${server.url}/api/integration`, { headers: server.headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
-                        const inventory = await boundedResponseJson(response, 'OpenCode connection inventory failed');
-                        if (inventory && typeof inventory === 'object' && 'data' in inventory) integrations = inventory.data;
+                        integrations = await fetchHostIntegrations(server.url, process.cwd(), server.headers);
                     } catch {
                         process.stderr.write('Cannot check OpenCode connections. Recommendations unavailable.\n');
                     }

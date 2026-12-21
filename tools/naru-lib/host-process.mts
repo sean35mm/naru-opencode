@@ -154,6 +154,15 @@ export async function fetchHostAgents(url: string, cwd: string, headers: Record<
     return boundedResponseJson(response, 'OpenCode worker inventory failed', 16 * 1024 * 1024);
 }
 
+export async function fetchHostIntegrations(url: string, cwd: string, headers: Record<string, string>) {
+    // An unscoped request can see a different, still-loading OpenCode catalogue.
+    const response = await fetch(readinessUrl(url, '/api/integration', cwd), { headers, signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const inventory = await boundedResponseJson(response, 'OpenCode connection inventory failed', 2 * 1024 * 1024);
+    if (!inventory || typeof inventory !== 'object' || !('data' in inventory) || !Array.isArray(inventory.data))
+        throw new Error('Missing OpenCode connection inventory');
+    return inventory.data;
+}
+
 const authMethodTypes = new Set(['command', 'env', 'key', 'oauth']);
 const interactiveAuthMethodTypes = new Set(['command', 'key', 'oauth']);
 export async function waitForHostReadiness(url: string, cwd: string, headers: Record<string, string>, mode: HostReadinessMode, timing: HostReadinessTiming = {}): Promise<void> {

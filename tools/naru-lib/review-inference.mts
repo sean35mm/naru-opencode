@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { boundedResponseJson, fetchHostAgents, fetchHostCatalogue, startHostServer } from './host-process.mjs';
+import { boundedResponseJson, fetchHostAgents, fetchHostCatalogue, fetchHostIntegrations, startHostServer } from './host-process.mjs';
 import { parseCatalogueReference } from './native-reader-projection.mjs';
 import { checkInventory, projectOc2NativeAgents, type NativePermissionRule, type NativeProjection } from './oc2-native-projection.mjs';
 import { isPlainObject, isSafeOwner, isSafeRepo, validateAllowedKeys } from './validate.mjs';
@@ -89,8 +89,7 @@ async function availableModels(host: Host, cwd: string, upgrade?: UpgradeHost) {
     const catalogue = await fetchHostCatalogue(host.url, cwd, host.headers);
     if (upgrade && catalogue.providers.find(p => p.id === upgrade.provider)?.package !== upgrade.package)
         throw new Error('OpenCode benchmark provider package differs from the approved route');
-    const integrations = await request(host, 'integration');
-    if (!Array.isArray(integrations)) throw new Error('Missing OpenCode connection inventory');
+    const integrations = await fetchHostIntegrations(host.url, cwd, host.headers);
     const providers = new Set<string>();
     for (const { id, connections } of integrations) {
         if (!Array.isArray(connections)) continue;

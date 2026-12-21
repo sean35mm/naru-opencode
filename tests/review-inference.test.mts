@@ -44,12 +44,15 @@ test('OpenCode owns inference: verify effort before evidence and after completio
     syncBuiltinESMExports();
     const model = { providerID: 'openai', id: 'gpt-6.3-astra', variant: 'high' };
     let fault = '', prompts = 0, deleted = 0;
+    let directory: string | null = null;
     const agent = 'naru';
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-        const { origin, pathname } = new URL(url);
+        const { origin, pathname, searchParams } = new URL(url);
         assert.equal(origin, 'http://127.0.0.1:1234');
         const ok = () => new Response(null, { status: 204 });
         const json = (data: unknown) => Response.json({ location: {}, data });
+        if (pathname === '/api/plugin/await-activation') directory = searchParams.get('location[directory]');
+        if (pathname === '/api/integration' && (!directory || searchParams.get('location[directory]') !== directory)) return json([]);
         switch (pathname) {
             case '/api/plugin/await-activation': return ok();
             case '/api/provider': return json(['openai', 'xai', 'claude-agent'].map(id => ({ id, name: id, activation: 'auto', package: id })));
