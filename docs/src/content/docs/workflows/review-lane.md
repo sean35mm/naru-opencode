@@ -13,7 +13,7 @@ Review is dry-run by default. Posting requires an explicit user request for the 
 flowchart TB
   A["PR reference from the user"]:::entry
 
-  subgraph dry["DRY RUN — nothing leaves your machine"]
+  subgraph dry["DRY RUN — no GitHub submission"]
     direction TB
     B["Normalize to one owner / repo / number"]:::read
     C["Freeze base/head SHAs and changed paths"]:::read
@@ -63,7 +63,7 @@ Disclose genuine coverage gaps and do not approve while relevant evidence or cre
 
 ## Ordinary coordinator posting
 
-Use ordinary `gh pr review` or `gh api` through the coordinator by default, subject to host permissions. Immediately before posting, recheck the target, PR state, and reviewed base/head SHAs. Use the explicit repository and PR in commands; bind API review submissions to the reviewed head with `commit_id`. Validate inline locations against the reviewed diff. Report GitHub restrictions, such as an inability to approve your own PR, instead of claiming the requested decision was posted. Never bypass a host permission denial. Workers have full tool permissions; delegated delivery must stay within the user's request and assigned scope.
+Use ordinary `gh pr review` or `gh api` through the coordinator by default, subject to host permissions. Immediately before posting, recheck the target, PR state, and reviewed base/head SHAs. Use the explicit repository and PR in commands; bind API review submissions to the reviewed head with `commit_id`. Validate inline locations against the reviewed diff. Report GitHub restrictions, such as an inability to approve your own PR, instead of claiming the requested decision was posted. Never bypass a host permission denial. Interactive workers retain shell access; delegated delivery must stay within the user's request and assigned scope.
 
 Suppress duplicate feedback, but do not prohibit a separately requested review just because another review exists on the same head. When one session both implements and reviews, implementation, verification, and any requested Git delivery finish first; review the final diff and post last.
 
@@ -85,7 +85,7 @@ Start with `naru-github-read`'s `pull-manifest` and freeze the target, `baseSha`
 
 For each freshness pass, the tool reacquires all declared units between compact manifests. It refuses changed target/head identities, mismatched digests, incomplete inventory or feedback reconciliation, and shifting inline locations. Complete patches support coverage even when a line-map ceiling prevents inline comments. For missing patches, bounded recovery validates exact base/head content; unavailable, oversized, binary, or invalid content cannot establish complete evidence. Alternate local evidence is not counted by this tool. Never mislabel it to satisfy the contract.
 
-`submissionPolicy` restricts the event to `comment-only`, `approve-if-clear`, `request-changes-if-blocked`, or `select-state`. The tool's `submissionMode` must match its mechanically derived complete/limited posture. Explicitly authorized limited evidence always produces `COMMENT`. `APPROVE` requires complete snapshot evidence and review coverage, a clear conclusion, no declared blockers, an open non-draft PR, and an actor different from the author. `REQUEST_CHANGES` requires complete evidence, a blocking conclusion, and a validated P0/P1 Critical/High High-confidence finding backed by complete current-patch or recovered evidence. A failed formal gate downgrades to `COMMENT`; inventory and feedback-integrity failures are unpostable.
+`submissionPolicy` restricts the event to `comment-only`, `approve-if-clear`, `request-changes-if-blocked`, or `select-state`. The tool's `submissionMode` must match its mechanically derived complete/limited posture. Explicitly authorized limited evidence always produces `COMMENT`. `APPROVE` requires complete snapshot evidence and review coverage, a clear conclusion, no declared blockers, an open non-draft PR, and an actor different from the author. `REQUEST_CHANGES` requires complete evidence, a blocking conclusion, and a validated P0/P1 Critical/High High-confidence finding backed by complete current-patch or recovered evidence. In the release-critical v5 profile, a High-confidence missed objective can also block without a finding. A failed formal gate downgrades to `COMMENT`; inventory and feedback-integrity failures are unpostable.
 
 A release-critical `pull-request` objective must have complete bounded title/body metadata in both freshness passes. Truncation makes it Low-confidence `unclear` and the final event `COMMENT`. A bounded `current-request` objective is unaffected.
 

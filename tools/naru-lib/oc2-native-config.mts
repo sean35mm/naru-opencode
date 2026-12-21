@@ -28,6 +28,7 @@ export interface NativeConfigAdapters {
     nativeAssetRoot?: string;
     preview?: boolean;
     expectedModels?: readonly string[] | null;
+    modelUpdate?: { expectedPreferences: Record<string, unknown>; preferences: Record<string, unknown> };
     beforeConfigCommit?: () => Promise<void>;
     afterLockStaged?: () => Promise<void>;
     afterLockAcquired?: () => Promise<void>;
@@ -82,6 +83,10 @@ async function snapshot(path: string, publicConfig = false): Promise<Snapshot> {
         if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return { exists: false };
         throw error;
     }
+}
+export async function readPrivateJson(path: string): Promise<unknown> {
+    const file = await snapshot(path);
+    return file.exists ? parseJson(file.bytes!, basename(path)) : null;
 }
 function same(left: Snapshot, right: Snapshot): boolean {
     return left.exists === right.exists && (!left.exists || left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs && left.bytes!.equals(right.bytes!));
@@ -437,6 +442,13 @@ export async function updateOc2NativeProfile(root: string, models?: readonly str
             current = { schemaVersion: 2, models: imported.models, preferences: {}, instructions: metadata(instructions) };
         }
         const next: Oc2NativeModelProfile = { ...current, schemaVersion: 2, models: models === undefined ? current.models : validModels([...models], false), instructions: metadata(instructions) };
+        if (adapters.modelUpdate) {
+            if (!isDeepStrictEqual(current.preferences, adapters.modelUpdate.expectedPreferences)) throw new Error('Model preferences changed concurrently; retry');
+            next.preferences = safePreferences(adapters.modelUpdate.preferences);
+        } else if (models !== undefined) {
+            // Explicit pool replacement pins every selection, even when the references are unchanged.
+            delete next.preferences.modelUpdates;
+        }
         const projection = projectOc2NativeAgents(next.models, instructions);
         const merged = await mergeProjection(configSnapshot, managedSnapshot, projection);
         mergeNativeAssets(merged.config, root, adapters.nativeAssetRoot);

@@ -1,8 +1,8 @@
 # Naru for OpenCode
 
-Naru adds a coordinating agent and a pool of model-pinned workers to [OpenCode](https://opencode.ai) v2. You pick the coordinator's model in OpenCode; Naru's `naru` agent plans, delegates independent tasks to workers in parallel, and synthesizes the results. It also ships seven on-demand skills, four bounded Git/GitHub/worktree tools, and a `/naru ship-review` command.
+Talk to one agent in [OpenCode](https://opencode.ai) v2. Naru handles small tasks directly and gives independent work to different models in parallel. For a PR review, it asks reviewers to look for problems independently, then checks disputed findings against the code. Try `/naru ship-review 123 --dry-run` to see the result without posting.
 
-Naru and its workers have full tool permissions by default. Your request sets the scope; the agents are instructed to work within it without routine tool-approval prompts.
+Interactive Naru and its workers have broad shell and file access. Your request sets the scope. Automatic reviews use the same native agents with restricted access: Naru can delegate to two approved workers, and all three can read frozen evidence. They trust the installed OpenCode host and its account store.
 
 Built by [Naru Labs](https://github.com/sean35mm). Documentation: [sean35mm.github.io/naru-opencode](https://sean35mm.github.io/naru-opencode/).
 
@@ -26,7 +26,7 @@ The bootstrap downloads a checksum-verified release into `~/.naru` and installs 
 
 The installer requires strict JSON and refuses to proceed when it finds `opencode.jsonc`, an existing `naru` command, or assets from a v1 install (`agents/naru.md`, `plugins/naru-dispatch.js`, `.naru-install.json`). It never deletes or converts them for you. If you are upgrading from a v1 install, remove it first with `naru uninstall --legacy` from Naru 0.9.0 (the last release that shipped it), or delete those files by hand, then run `naru install`.
 
-Restart OpenCode after installing, then select `naru` in the agent picker or run `opencode --agent naru`.
+Run `naru start` after installing. OpenCode keeps your default agent. Select `naru` in the agent picker if it isn't already active.
 
 From a clone:
 
@@ -40,15 +40,42 @@ sh install.sh
 
 ## Choose worker models
 
-Installing registers the coordinator but no workers. Pick them explicitly:
+Installing registers the coordinator but no workers. `naru configure` suggests up to four workers from distinct families on connected routes, keeps your existing choices by default and asks before saving. You can also choose manually. Check subscription coverage and disable paid fallback with each provider first. A connected account does not prove billing or quota.
 
 ```sh
-naru configure                           # interactive picker from OpenCode's model catalogue; saves your choices
-naru models --set openai/gpt-5.6-terra#medium,opencode/glm-5-free
+naru configure
 naru models --list
+# Alternative: replace the entire pool and reset update preferences
+naru models --set 'openai/gpt-6.3-astra#high,opencode-go/glm-5.3-flash#high'
 ```
 
 References are `provider/model` with an optional `#variant` (reasoning effort). `naru models --set` checks syntax, duplicates, and the 32-worker limit offline; it does not check that the model is available to your account. Restart OpenCode after changing the pool.
+
+## Follow Astra releases and inspect assignments
+
+Workers stay pinned by default. To follow a model family, [approve subscription routes and choose manual or automatic benchmarks](docs/model-updates.md). Automatic comparisons use up to eight synthetic prompts per launch. Naru keeps the provider and effort unchanged. Use exact references already in your pool:
+
+```sh
+naru models --track 'openai/gpt-6.3-astra#medium,openai/gpt-6.3-astra#high'
+naru models --preview
+naru start
+```
+
+If you track workers, `naru start` checks for eligible replacements and verifies the registered workers before launching OpenCode. Direct OpenCode launches skip this check. Use `naru models --status` to inspect pins and `naru models --rollback` to undo an upgrade. Naru cannot verify your provider's billing settings independently.
+
+The coordinator reports assignments and outcomes in chat. Run `naru activity` in another terminal in the same project to check actual models and efforts, elapsed time, pending work and failures. [Activity details](docs/activity.md) include private conversation excerpts and commands to reopen sessions.
+
+## Review PRs automatically
+
+Run `naru providers` to see [eligible models and efforts](docs/review-inference.md) without inference. After checking billing and data permissions, use `naru reviews --benchmark` for a [synthetic trial](docs/review-benchmark.md) or `naru reviews --pr 'owner/repo#123'` for one private review. Native Naru assigns independent reviews to two model families, checks both reports against the patch and keeps nonblocking findings in local history. The CLI applies publication rules separately.
+
+Add `--checkout` to let reviewers and the coordinator read filtered source from the exact PR head, including unchanged files. This sends requested excerpts to the selected providers and can use more quota. Naru deletes the Git checkout before inference and the disposable text copy afterward. Use interactive review when the decision needs a running test.
+
+The [optional local watcher](docs/automatic-reviews.md) uses your `gh` login and only qualified OpenCode Go routes. `naru reviews --once` reviews open, non-draft PRs privately. `naru reviews` reads local results without polling. Enable publication separately for a run. No watcher starts on install or during interactive use.
+
+## Compare reviewers privately
+
+Use `naru evaluate FILE` to [replay frozen PRs](docs/evaluation.md) and compare a recorded production review with each model and team. Replay uses saved answers and makes no provider calls. Only `--use-subscriptions` sends evidence to the approved models. Neither mode posts or changes your worker pool.
 
 ## How it works
 
@@ -60,11 +87,12 @@ References are `provider/model` with an optional `#variant` (reasoning effort). 
 
 ## Permissions
 
-Naru installs one allow-all rule on the coordinator and every worker. OpenCode resolves agent rules after global config, so this overrides inherited tool asks and denies for Naru agents only. Unrelated agents and your global rules are unchanged.
+OpenCode resolves agent rules after global config, so the interactive agents override inherited tool asks and denies for Naru agents only. Unrelated agents and your global rules are unchanged.
 
 | Agent | Rule |
 | --- | --- |
-| `naru` and every worker | Allow every action on every resource: `{ "action": "*", "effect": "allow", "resource": "*" }` |
+| `naru` | Allow every action on every resource. |
+| Interactive workers | Same access except `naru-github-post-review` and `naru-worktree`, which require the coordinator. |
 
 This includes shell commands, file access, skills, and available MCP tools. There are no Naru worker delivery denies or `gh api` approval prompts. OS permissions, credentials, tool availability, and the custom tools' own caller/input checks still apply.
 

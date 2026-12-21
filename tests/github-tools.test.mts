@@ -28,7 +28,11 @@ import type {
   NormalizedPullMetadata,
   PullIdentity,
 } from '../tools/naru-lib/github.mjs';
+import { collectReviewEvidence } from '../tools/naru-lib/review-evidence.mjs';
+import { assessReview } from '../tools/naru-lib/automatic-review.mjs';
+import { parseReviewRoute } from '../tools/naru-lib/review-inference.mjs';
 import { postReview as postReviewImpl, validateReviewPayload } from '../tools/naru-lib/review.mjs';
+import { publishReview, reconcileReview } from '../tools/naru-lib/review-publish.mjs';
 import type {
   CoverageLedgerEntry,
   ReviewFinding,
@@ -713,6 +717,133 @@ function largeMatchingPatch(changes: number, targetBytes = 16 * 1024) {
   lines.push(' tail');
   return { patch: lines.join('\n'), additions, deletions };
 }
+
+const reviewJob = { owner: 'owner', repo: 'repo', number: 42, headSha: HEAD, baseSha: BASE };
+
+test('independent passes cannot grant publication or approve gaps, and a challenged blocker reaches gh on the frozen head', async () => {
+  const number = 823;
+  const fake = fakeSpawn([
+    ...snapshotHandlers({ number, meta: pullMeta(HEAD, BASE, 1, number) }),
+    { match: argv => argv.includes('POST'), reply: (_, options) => response({ id: 823, user: { login: 'viewer' },
+      state: 'CHANGES_REQUESTED', ...parsePostedReview(options) }) },
+  ]);
+  const input = await collectReviewEvidence({ ...reviewJob, number }, fake);
+  const routes = ['deepseek-v4.1-flash', 'glm-5.3-flash'].map(name => parseReviewRoute({
+    model: `opencode-go/${name}#high`, repositories: ['org/app'], subscriptionOnly: true, expiresAt: new Date(Date.now() + 60000).toISOString(),
+  }));
+  const clean = { complete: true, reviewedPaths: ['src/index.js'], feedbackAcknowledged: true, summary: 'Checked the change',
+    objectiveAssessment: { source: 'pull-request', status: 'met', confidence: 'High', summary: 'Replace old', rationale: 'New is present' }, findings: [] };
+  const blocked = { ...clean, findings: [{ path: 'src/index.js', priority: 'P1', severity: 'High', confidence: 'High', body: 'Specific trigger' }] };
+  const answer = (value: unknown) => ({ text: JSON.stringify(value), sessionId: 'fixture' });
+  const reply = (value: unknown, first = value, second = value) => ({ ...answer(value), children: [answer(first), answer(second)] });
+  const noAck = reply({ ...clean, feedbackAcknowledged: false });
+  const omitted = reply({ ...clean, feedbackAcknowledged: undefined });
+  assert.equal((await assessReview(input, routes, 'formal', 'viewer', async () => omitted)).status, 'ready');
+  const fenced = { ...noAck, text: '```json\n' + noAck.text + '\n```' };
+  assert.equal((await assessReview(input, routes, 'formal', 'viewer', async () => fenced)).status, 'ready');
+  assert.equal((await assessReview(input, routes, 'formal', 'viewer', async () => ({ ...fenced, text: fenced.text + '\nextra' }))).status, 'held');
+  const feedback = await collectReviewEvidence(reviewJob, fakeSpawn(snapshotHandlers({ reviews: [{ id: 1, state: 'COMMENTED', body: 'Check this' }] })));
+  assert.equal((await assessReview(feedback, routes, 'formal', 'viewer', async () => noAck)).status, 'held');
+  assert.equal((await assessReview(feedback, routes, 'formal', 'viewer', async () => omitted)).status, 'held');
+  assert.equal((await assessReview(feedback, routes, 'formal', 'viewer', async () => reply(clean))).status, 'ready');
+  for (const bad of [{ reviewedPaths: [] }, { complete: false }, { feedbackAcknowledged: null }, { submissionPolicy: 'select-state' },
+    { objectiveAssessment: { ...clean.objectiveAssessment, status: 'unclear' } }]) {
+    const result = await assessReview(input, routes, 'formal', 'viewer', async () => reply(clean, clean, { ...clean, ...bad }));
+    assert.equal(result.status, 'held');
+  }
+  for (const [mode, account] of [['private', 'viewer'], ['comments', 'viewer'], ['formal', 'AUTHOR']] as const) {
+    assert.equal((await assessReview(input, routes, mode, account, async () => reply(clean))).status, 'private');
+  }
+  const minor = { ...blocked, findings: [{ ...blocked.findings[0], severity: 'Medium' }] };
+  for (const final of [clean, blocked]) {
+    const result = await assessReview(input, routes, 'formal', 'viewer', async () => reply(final, minor, clean));
+    assert.equal(result.status, 'held');
+  }
+  for (const final of [{ complete: false }, clean, { ...blocked, findings: [{ ...blocked.findings[0], body: 'Unverified new claim' }] }, blocked]) {
+    const calls: string[] = [];
+    const result = await assessReview(input, routes, 'formal', 'viewer', async (route, prompt, team) => {
+      calls.push(route.model);
+      assert.ok(prompt.includes(input.evidence));
+      assert.equal(prompt.includes('Specific trigger'), false);
+      assert.deepEqual(team?.reviewers, routes);
+      return reply(final, blocked, clean);
+    });
+    assert.deepEqual(calls, [routes[1]!.model]);
+    if (final !== blocked) { assert.equal(result.status, 'held'); continue; }
+    assert.equal(result.status, 'ready');
+    const receipt = await publishReview(result.result.payload, 'viewer', async () => {}, fake.spawn);
+    assert.equal(receipt.status, 'posted', JSON.stringify(receipt));
+    const posted = parsePostedReview(fake.calls.at(-1)!.options);
+    assert.equal(posted.event, 'REQUEST_CHANGES');
+    assert.equal(posted.commit_id, HEAD);
+  }
+});
+
+test('automated evidence binds every patch, recovery and feedback page to v5 without a checkout', async () => {
+  const files = Array.from({ length: 101 }, (_, index) => changedFile(`src/${index}.js`));
+  files[100] = { ...changedFile('moved.js'), status: 'renamed', previous_filename: 'old.js', patch: undefined };
+  const reviews = [{ id: 1, state: 'COMMENTED', body: 'Prior review' }];
+  const reviewComments = [{ id: 2, path: 'src/0.js', line: 1, side: 'RIGHT', body: 'Inline' }];
+  const issueComments = Array.from({ length: 101 }, (_, id) => ({ id: id + 3, body: `Comment ${id}` }));
+  const fixture = { files, reviews, reviewComments, issueComments, headOwner: 'fork', headRepo: 'other' };
+  const gh = fakeSpawn(snapshotHandlers({ ...fixture, meta: pullMeta(HEAD, BASE, files.length, 42, fixture) }));
+  const result = await collectReviewEvidence(reviewJob, gh);
+  const expected = reviewInput(fixture).reviewResult;
+  assert.deepEqual(result.snapshot, expected.snapshot);
+  assert.deepEqual(result.coverage, expected.coverage);
+  assert.deepEqual(result.target, { owner: 'owner', repo: 'repo', number: 42 });
+  assert.equal(result.author, 'author');
+  const input = JSON.parse(result.evidence);
+  assert.deepEqual(input.objective, { title: 'Safe change', body: 'Description' });
+  assert.deepEqual(input.files[99], { path: 'src/99.js', status: 'modified', patch: files[99]!.patch });
+  assert.deepEqual(input.files[100], {
+    path: 'moved.js', previousPath: 'old.js', status: 'renamed', recoveredContent: { base: 'old\n', head: 'new\n' },
+  });
+  assert.deepEqual(input.feedback, { reviews, 'review-comments': reviewComments, 'issue-comments': issueComments });
+  for (const { argv } of gh.calls) assert.deepEqual(argv.slice(0, 4), ['gh', 'api', '--method', 'GET']);
+});
+
+test('automated evidence refuses stale, ineligible, incomplete or unsafe inputs', async () => {
+  const cases: [SnapshotFixtureOptions, RegExp][] = [
+    [{ meta: pullMeta('d'.repeat(40)) }, /does not match/],
+    [{ meta: pullMeta(HEAD, 'e'.repeat(40)) }, /does not match/],
+    [{ meta: { ...pullMeta(), state: 'closed' } }, /open, non-draft/],
+    [{ meta: { ...pullMeta(), draft: true } }, /open, non-draft/],
+    [{ meta: { ...pullMeta(), user: null } }, /incomplete/],
+    [{ meta: { ...pullMeta(), body: 'a'.repeat(16385) } }, /incomplete/],
+    [{ meta: pullMeta(HEAD, BASE, 0), files: [] }, /empty/],
+    [{ meta: pullMeta(HEAD, BASE, 2) }, /incomplete/],
+    [{ files: [changedFile('.env')] }, /redacted/],
+    [{ files: [changedFile('a.js', '@@ -1 +1 @@\n-old')] }, /incomplete/],
+    [{ files: [{ ...changedFile('a.png'), patch: undefined }] }, /incomplete/],
+    [{ reviews: [{ id: 1, body: 'x'.repeat(65537) }] }, /oversized/],
+    [{ reviews: [{ id: 2, state: 'PENDING', body: 'Private draft' }] }, /Pending review drafts/],
+    [{ reviewComments: [{ id: 1, path: '.env' }] }, /unsafe/],
+    [{ issueComments: [{ id: 1, body: `ghp_${'x'.repeat(24)}` }] }, /redaction/],
+  ];
+  for (const [fixture, reason] of cases)
+    await assert.rejects(collectReviewEvidence(reviewJob, fakeSpawn(snapshotHandlers(fixture))), reason);
+});
+
+test('automated evidence refuses a pull closed while reading patches even when both SHAs stay fixed', async () => {
+  const meta = pullMeta();
+  const gh = fakeSpawn(snapshotHandlers({ metadataReply: () => response(meta) }));
+  await assert.rejects(collectReviewEvidence(reviewJob, { spawn: (argv, options) => {
+    if (has(argv, 'patch_base64')) meta.state = 'closed';
+    return gh.spawn(argv, options);
+  } }), /manifest changed/);
+});
+
+test('automated evidence counts UTF-8 bytes of the entire serialized input', async () => {
+  const collect = (suffix: string) => collectReviewEvidence(reviewJob, fakeSpawn(snapshotHandlers({
+    files: [changedFile('a.js', `@@ -1 +1 @@\n-old\n+new${suffix}`)],
+    issueComments: [{ id: 1, body: 'Quoted "feedback"' }],
+  })));
+  const remaining = 100 * 1024 - Buffer.byteLength((await collect('')).evidence);
+  const suffix = 'é'.repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2);
+  assert.equal(Buffer.byteLength((await collect(suffix)).evidence), 100 * 1024);
+  await assert.rejects(collect(`${suffix}x`), /100 KiB/);
+});
 
 test('validators reject traversal, controls, secret paths, and option-like refs', () => {
   assert.equal(validate.isSafeRelativePath('src/index.js'), true);
@@ -1688,6 +1819,121 @@ test('each submission authorization policy derives only events in its exact allo
     assert.equal(requiredProperty(allowed, item.policy).has(posted.event), true);
     assert.equal(result.data.submissionPolicy, item.policy);
   }
+});
+
+test('automatic publication awaits a durable marker, binds the head and serializes duplicate callers', async () => {
+  const number = 810;
+  const files = Array.from({ length: 201 }, (_, i) => changedFile(`src/${i}.js`));
+  const payload = validateReviewPayload(reviewInputV3({ number, files, submissionPolicy: 'select-state', conclusion: 'clear' }));
+  assert.equal(payload.schemaVersion, 5);
+  payload.objectiveAssessment = { ...payload.objectiveAssessment, status: 'met', confidence: 'High' };
+  const fake = fakeSpawn([
+    ...snapshotHandlers({ number, files, meta: pullMeta(HEAD, BASE, files.length, number) }),
+    { match: argv => argv.includes('POST'), reply: (_, options) => response({ id: 810, user: { login: 'viewer' },
+      state: 'APPROVED', ...parsePostedReview(options) }) },
+  ]);
+  const saved: string[] = [];
+  const publish = () => publishReview(payload, 'Viewer', async marker => {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fake.calls.at(-1)?.argv[4], 'user');
+    saved.push(marker);
+  }, fake.spawn);
+  const results = await Promise.all([publish(), publish()]);
+  assert.deepEqual(results.map(result => result.status), ['posted', 'posted'], JSON.stringify(results));
+  const posts = fake.calls.filter(call => call.argv.includes('POST'));
+  assert.equal(posts.length, 1);
+  const posted = parsePostedReview(posts[0]!.options);
+  assert.deepEqual(saved, [reviewMarker(posted.body)]);
+  assert.equal(posted.commit_id, HEAD);
+  assert.equal(posted.event, 'APPROVE');
+});
+
+test('automatic publishing protects pending reviews, unsupported findings and unverified approvals', async () => {
+  const number = 845;
+  for (const scenario of ['pending', 'minor', 'stale location', 'unverified']) {
+    const reviews = scenario === 'pending' ? [{ id: 33, state: 'PENDING', user: { login: 'viewer' }, body: 'Private draft' }] : [];
+    const payload = validateReviewPayload(scenario === 'unverified'
+      ? reviewInputV3({ number, submissionPolicy: 'select-state', conclusion: 'clear' }) : reviewInput({ number, reviews }));
+    assert.equal(payload.schemaVersion, 5);
+    if (scenario === 'minor') payload.findings[0]!.priority = 'P3';
+    if (scenario === 'stale location') payload.findings[0]!.line = 999;
+    const fake = fakeSpawn(snapshotHandlers({ number, reviews, meta: pullMeta(HEAD, BASE, 1, number) }));
+    let saved = false;
+    const receipt = await publishReview(payload, 'viewer', async () => { saved = true; }, fake.spawn);
+    assert.equal(receipt.status, 'held', scenario);
+    assert.equal(saved, false, scenario);
+    assert.ok(!fake.calls.some(call => call.argv.includes('POST')));
+  }
+});
+
+test('duplicate findings emit once and a pending POST response is never a delivery receipt', async () => {
+  const number = 846;
+  const payload = validateReviewPayload(reviewInput({ number }));
+  assert.equal(payload.schemaVersion, 5);
+  payload.findings.push({ ...payload.findings[0]! });
+  const fake = fakeSpawn([
+    { match: argv => argv.includes('--slurp'), reply: response([[]]) },
+    ...snapshotHandlers({ number, meta: pullMeta(HEAD, BASE, 1, number) }),
+    { match: argv => argv.includes('POST'), reply: (_, options) => response({ id: 846, user: { login: 'viewer' },
+      state: 'PENDING', ...parsePostedReview(options) }) },
+  ]);
+  const receipt = await publishReview(payload, 'viewer', async () => {}, fake.spawn);
+  assert.equal(receipt.status, 'unknown', JSON.stringify(receipt));
+  const posts = fake.calls.filter(call => call.argv.includes('POST'));
+  assert.equal(posts.length, 1);
+  assert.equal(parsePostedReview(posts[0]!.options).comments.length, 1);
+});
+
+test('automatic publication holds limited, draft, stale, switched-account and unrecorded reviews', async () => {
+  const number = 811;
+  for (const scenario of ['limited', 'draft', 'stale', 'switched', 'storage']) {
+    const draft = scenario === 'draft';
+    const payload = validateReviewPayload(reviewInput({ number, metaOverrides: { draft }, degraded: scenario === 'limited' }));
+    assert.equal(payload.schemaVersion, 5);
+    let logins = 0, saves = 0;
+    const fake = fakeSpawn([
+      { match: argv => argv[4] === 'user', reply: () => response({ login: ++logins === 2 && scenario === 'switched' ? 'other' : 'viewer' }) },
+      ...snapshotHandlers({ number, meta: pullMeta(scenario === 'stale' ? BASE : HEAD, BASE, 1, number, { draft }) }),
+    ]);
+    const result = await publishReview(payload, 'viewer', async () => { saves++; throw new Error('disk full'); }, fake.spawn);
+    assert.equal(result.status, 'held', scenario);
+    assert.equal(saves, scenario === 'storage' ? 1 : 0, scenario);
+    if (scenario === 'switched') assert.equal(logins, 2);
+    assert.ok(!fake.calls.some(call => call.argv.includes('POST')));
+  }
+});
+
+test('automatic self-review only comments on new findings and reconciles lost responses without retrying', async () => {
+  const number = 812;
+  const metaOverrides = { author: 'Viewer' };
+  const payload = validateReviewPayload(reviewInput({ number, metaOverrides }));
+  assert.equal(payload.schemaVersion, 5);
+  payload.submissionPolicy = 'select-state';
+  payload.conclusion = 'blocking';
+  let marker = '';
+  let pages: unknown = [];
+  const fake = fakeSpawn([
+    { match: argv => argv.includes('--paginate') && argv.includes('--slurp'), reply: () => response(pages, pages !== null) },
+    ...snapshotHandlers({ number, meta: pullMeta(HEAD, BASE, 1, number, metaOverrides) }),
+    { match: argv => argv.includes('POST'), reply: response('lost response', false) },
+  ]);
+  const save = async (value: string) => { marker = value; };
+  assert.equal((await publishReview({ ...payload, findings: [], conclusion: 'clear' }, 'viewer', save, fake.spawn)).status, 'held');
+  assert.equal(marker, '');
+  assert.equal((await publishReview(payload, 'viewer', save, fake.spawn)).status, 'unknown');
+  const post = parsePostedReview(fake.calls.find(call => call.argv.includes('POST'))!.options);
+  assert.equal(post.event, 'COMMENT');
+  assert.equal(reviewMarker(post.body), marker);
+  const target = { ...payload.target, headSha: HEAD };
+  const reconcile = () => reconcileReview(target, 'viewer', marker, fake.spawn);
+  const receipt = { id: 123, user: { login: 'Viewer' }, commit_id: HEAD, body: post.body, state: 'COMMENTED' };
+  const others = Array.from({ length: 100 }, (_, id) => ({ ...receipt, id: id + 1, user: { login: 'other' } }));
+  const mismatches = [{ ...receipt, commit_id: BASE }, { ...receipt, body: `quoted\n${marker}` },
+    ...['PENDING', 'pending', undefined].map(state => ({ ...receipt, state }))];
+  for (pages of [null, [others, mismatches], [[receipt, receipt]]]) assert.equal((await reconcile()).status, 'unknown');
+  pages = [others, [...mismatches, receipt]];
+  assert.equal((await reconcile()).status, 'posted');
+  assert.equal(fake.calls.filter(call => call.argv.includes('POST')).length, 1);
 });
 
 test('concurrent identical review posts serialize and use the process-local success record', async () => {
@@ -3688,38 +3934,27 @@ test('same-head limited v5 can be superseded once, while legacy predecessors are
 });
 
 test('review policy defaults to ordinary posting while preserving authorization and strict-tool boundaries', async () => {
-  const [command, agentsGuide, reviewLane, reviewSkill] = await Promise.all([
+  const [command, agentsGuide, reviewLane, reviewSkill, publication] = await Promise.all([
     readFile(new URL('../commands/naru.md', import.meta.url), 'utf8'),
     readFile(new URL('../docs/src/content/docs/workflows/agents.md', import.meta.url), 'utf8'),
     readFile(new URL('../docs/src/content/docs/workflows/review-lane.md', import.meta.url), 'utf8'),
     readFile(new URL('../tools/oc2-native-plugin/skills/naru-review/SKILL.md', import.meta.url), 'utf8'),
+    readFile(new URL('../tools/oc2-native-plugin/skills/naru-review/reference/publication.md', import.meta.url), 'utf8'),
   ]);
 
   const [ordinaryLane = '', strictLane = ''] = reviewLane.split('## Optional strict posting tool');
-  const [ordinarySkill = '', strictSkill = ''] = reviewSkill.split('## Optional strict posting tool');
+  const [ordinarySkill = '', strictSkill = ''] = publication.split('## Optional strict posting tool');
 
-  for (const policy of [command, agentsGuide, ordinaryLane, ordinarySkill]) {
+  for (const policy of [agentsGuide, ordinaryLane, ordinarySkill]) {
     assert.match(policy, /ordinary `gh pr review` or `gh api`[\s\S]{0,80}by default/i);
     assert.match(policy, /authorization remains valid through[\s\S]{0,30}ongoing task/i);
     assert.match(policy, /unless the user narrows or revokes it/i);
-    assert.match(policy, /--comment-only[\s\S]{0,100}COMMENT/i);
     assert.match(policy, /recheck[\s\S]{0,60}target[\s\S]{0,100}base\/head SHAs/i);
     assert.match(policy, /commit_id/);
-    assert.match(policy, /exact-SHA[\s\S]{0,20}(?:Git blobs|local evidence)/i);
-    assert.match(policy, /disclose genuine coverage gaps/i);
     assert.match(policy, /never blindly retry an? (?:uncertain|ambiguous) POST/i);
     assert.match(policy, /switch[\s\S]{0,50}mechanisms after an ambiguous outcome/i);
     assert.doesNotMatch(policy, /generic[\s\S]{0,100}(?:remains comment-only|only a complete `COMMENT`)/i);
     assert.doesNotMatch(policy, /never use another posting mechanism/i);
-  }
-
-  assert.match(command, /invocation explicitly requests review and posting/i);
-  assert.match(command, /--dry-run.*posts nothing/);
-  assert.match(command, /load `naru-review`/i);
-  assert.match(command, /never let one target's failure or ambiguity[\s\S]{0,100}another target's independent review/i);
-
-  for (const policy of [agentsGuide, ordinaryLane, ordinarySkill]) {
-    assert.match(policy, /dry-run (?:is (?:the )?|by )default/i);
     assert.match(policy, /posting requires an explicit user request for the scoped task/i);
     assert.match(policy, /"review and post"[\s\S]{0,120}appropriate review decision/i);
     assert.match(policy, /"comment the review"/i);
@@ -3728,11 +3963,27 @@ test('review policy defaults to ordinary posting while preserving authorization 
     assert.match(policy, /host permission denial/i);
   }
 
-  assert.match(ordinarySkill, /do not approve while relevant evidence or credible blockers remain unresolved/i);
+  for (const policy of [command, agentsGuide, ordinaryLane]) {
+    assert.match(policy, /--comment-only[\s\S]{0,100}COMMENT/i);
+  }
+  assert.match(command, /invocation explicitly requests review and posting/i);
+  assert.match(command, /--dry-run.*posts nothing/);
+  assert.match(command, /load `naru-review`/i);
+  assert.match(command, /never let one target's failure or ambiguity[\s\S]{0,100}another target's independent review/i);
+  assert.match(command, /per-PR.*profile, coverage.*delivery status/i);
+
+  for (const policy of [agentsGuide, ordinaryLane, reviewSkill]) {
+    assert.match(policy, /dry-run (?:is (?:the )?|by )default/i);
+    assert.match(policy, /exact-SHA[\s\S]{0,20}(?:Git blobs|local evidence)/i);
+    assert.match(policy, /disclose genuine coverage gaps/i);
+  }
+  assert.match(reviewSkill, /\(reference\/publication\.md\)/);
+  assert.doesNotMatch(reviewSkill, /gh pr review|commit_id|postAttempted/);
+  assert.match(reviewSkill, /do not approve while relevant evidence or credible blockers remain unresolved/i);
   assert.match(ordinarySkill, /delegated delivery must stay within the user's request and assigned scope/i);
   assert.match(ordinarySkill, /same head[\s\S]{0,80}separately requested review/i);
-  assert.match(ordinarySkill, /user separately requests that action/i);
-  assert.match(ordinarySkill, /review request does not authorize merging/i);
+  assert.match(reviewSkill, /user separately requests that action/i);
+  assert.match(reviewSkill, /review request does not authorize merging/i);
 
   assert.match(strictLane, /restrictions apply only to that tool, not ordinary coordinator `gh` posting/i);
   assert.match(strictLane, /only schema v5 can create a review/i);

@@ -564,10 +564,16 @@ function markerTag(payload: ReviewPayload, digest: string): string {
     }
     return `<!-- naru-review:${owner}/${repo}#${number} head=${payload.snapshot.headSha} digest=${digest} -->`;
 }
+export function matchesReviewReceipt(review: unknown, actor: string, headSha: string, marker: string): boolean {
+    return isUnknownRecord(review) && isPositiveInteger(review.id) && review.commit_id === headSha
+        && isUnknownRecord(review.user) && typeof review.user.login === 'string' && review.user.login.toLowerCase() === actor.toLowerCase()
+        && typeof review.state === 'string' && ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'].includes(review.state)
+        && typeof review.body === 'string' && review.body.split(/\r?\n/, 1)[0] === marker;
+}
 function extractMarker(body: unknown): Omit<ReviewMarker, 'reviewId'> | null {
     if (typeof body !== 'string')
         return null;
-    const match = body.match(/<!--\s*naru-review:([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)#(\d+) head=([0-9a-f]{40})(?: headRepo=([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+))? digest=([0-9a-f]{64})(?: v=(\d+) posture=(complete|limited)(?: supersedes=(\d+))?)?\s*-->/i);
+    const match = body.match(/^<!--\s*naru-review:([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)#(\d+) head=([0-9a-f]{40})(?: headRepo=([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+))? digest=([0-9a-f]{64})(?: v=(\d+) posture=(complete|limited)(?: supersedes=(\d+))?)?\s*-->(?=\r?\n|$)/i);
     if (!match)
         return null;
     const owner = match[1];
@@ -599,7 +605,7 @@ function markersOnHead(reviews: Array<NormalizedReviewItem | NormalizedCommentIt
         if (typeof review.author !== 'string' || review.author.toLowerCase() !== actor.toLowerCase())
             continue;
         const marker = extractMarker(review.body);
-        if (!marker)
+        if (!marker || marker.headSha !== headSha)
             continue;
         if (marker.owner.toLowerCase() === target.owner.toLowerCase()
             && marker.repo.toLowerCase() === target.repo.toLowerCase()
@@ -616,12 +622,13 @@ function markerMatchesHeadRepository(marker: ReviewMarker, payload: ReviewPayloa
 function recoveredMarkerOnHead(reviews: Array<NormalizedReviewItem | NormalizedCommentItem>, target: ReviewTarget, headSha: string, actor: string, payload: ReviewPayloadV5, digest: string): ReviewMarker | null {
     const markers = markersOnHead(reviews, target, headSha, actor);
     const supersedes = payload.supersedes;
-    const expected = markers.filter(item => item.digest === digest
+    const expected = markers.filter(item => item.digest === digest && isPositiveInteger(item.reviewId)
+        && ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED'].includes(item.state ?? '')
         && item.version === payload.schemaVersion
         && item.headOwner?.toLowerCase() === payload.snapshot.headOwner.toLowerCase()
         && item.headRepo?.toLowerCase() === payload.snapshot.headRepo.toLowerCase()
         && item.posture === payload.submissionMode
-        && (!supersedes || item.supersedes === supersedes.reviewId));
+        && item.supersedes === supersedes?.reviewId);
     if (expected.length !== 1)
         return null;
     const predecessors = supersedes ? markers.filter(item => item.reviewId === supersedes.reviewId
@@ -771,7 +778,7 @@ function isCurrentPatchComplete(file: RuntimeEvidenceFile | undefined): boolean 
 function isCompleteEvidence(file: RuntimeEvidenceFile | undefined): boolean {
     return isCurrentPatchComplete(file) || file?.recoveryEvidence?.status === 'complete';
 }
-function isApprovalBlocker(finding: ReviewFinding): boolean {
+export function isApprovalBlocker(finding: ReviewFinding): boolean {
     return (finding.priority === 'P0' || finding.priority === 'P1')
         && (finding.severity === 'Critical' || finding.severity === 'High')
         && finding.confidence === 'High';
@@ -1297,7 +1304,14 @@ function deriveReviewSubmission(payload: ReviewPayload, initialSnapshot: Runtime
         authorizationPolicy: payload.submissionPolicy,
     };
 }
-async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefined, key: string) {
+interface PostOptions {
+    spawn?: Spawn | undefined;
+    automatic?: { account: string; beforePost: (marker: string) => Promise<void> };
+}
+async function postReviewLocked(payload: ReviewPayloadV5, { spawn, automatic }: PostOptions, key: string) {
+    const expectedActor = automatic ? await fetchAuthenticatedLogin({ spawn }) : undefined;
+    if (automatic && expectedActor?.toLowerCase() !== automatic.account.toLowerCase())
+        return postError('authenticated GitHub account changed');
     let snapshot;
     try {
         snapshot = await currentSnapshot(payload, spawn);
@@ -1311,7 +1325,7 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
     payload.target = { ...payload.target, owner: snapshot.owner, repo: snapshot.repo };
     let actor;
     try {
-        actor = await fetchAuthenticatedLogin({ spawn });
+        actor = expectedActor ?? await fetchAuthenticatedLogin({ spawn });
     }
     catch (error) {
         return postError(`could not resolve authenticated GitHub identity: ${safeError(error)}`);
@@ -1361,6 +1375,21 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
     catch (error) {
         return postError(safeError(error), { correctable: true });
     }
+    if (automatic) {
+        if (finalSnapshot.pull.draft !== false || !finalSnapshot.pull.author)
+            return postError('automatic publication requires a non-draft PR with a known author');
+        if (decision.limitations.length || decision.evidencePosture !== 'complete')
+            return postError('automatic publication requires complete evidence');
+        if (finalSnapshot.reviews.some(review => review.state?.toUpperCase() === 'PENDING'))
+            return postError('automatic publication cannot proceed with a pending review');
+        if (decision.event === 'APPROVE' && (payload.objectiveAssessment.source !== 'pull-request'
+            || !pullRequestObjectiveComplete(finalSnapshot) || payload.objectiveAssessment.status !== 'met'
+            || payload.objectiveAssessment.confidence !== 'High'))
+            return postError('automatic approval requires a verified pull request objective');
+        if (finalDecisionValidation.eligibleBlockers.length !== payload.findings.length
+            || (decision.event !== 'APPROVE' && !finalDuplicates.kept.length))
+            return postError('automatic publication requires supported blockers and cannot post an empty comment');
+    }
     const droppedFindings: DroppedFinding[] = finalDuplicates.dropped.map(entry => ({
         ...entry,
         suppressedFromPosting: true,
@@ -1387,9 +1416,7 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
     const digest = markerDigest(payload, validComments, decision, bodyWithoutMarker);
     const recordKey = payload.supersedes ? `${key}:supersedes:${payload.supersedes.reviewId}` : key;
     const existingMarkers = markersOnHead(finalSnapshot.reviews, payload.target, finalSnapshot.headSha, actor);
-    const matchingExisting = payload.supersedes
-        ? recoveredMarkerOnHead(finalSnapshot.reviews, payload.target, finalSnapshot.headSha, actor, payload, digest)
-        : existingMarkers.find(item => item.digest === digest);
+    const matchingExisting = recoveredMarkerOnHead(finalSnapshot.reviews, payload.target, finalSnapshot.headSha, actor, payload, digest);
     if (matchingExisting) {
         rememberPost(recordKey, {
             actor: actor.toLowerCase(), headSha: finalSnapshot.headSha, digest,
@@ -1436,6 +1463,11 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
         })),
     };
     const endpoint = `repos/${payload.target.owner}/${payload.target.repo}/pulls/${payload.target.number}/reviews`;
+    if (automatic) {
+        if ((await fetchAuthenticatedLogin({ spawn })).toLowerCase() !== actor.toLowerCase())
+            return postError('authenticated GitHub account changed before publication');
+        await automatic.beforePost(marker);
+    }
     rememberPost(recordKey, {
         actor: actor.toLowerCase(),
         headSha: finalSnapshot.headSha,
@@ -1451,10 +1483,11 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
     catch (error) {
         postResult = { ok: false, stderr: safeError(error), stdout: '' };
     }
-    if (postResult.ok) {
+    if (postResult.ok && !postResult.stdoutTruncated) {
         try {
             const result = JSON.parse(postResult.stdout);
-            if (isUnknownRecord(result) && result.id) {
+            if (isUnknownRecord(result) && isPositiveInteger(result.id)
+                && (!automatic || matchesReviewReceipt(result, actor, finalSnapshot.headSha, marker))) {
                 const reviewUrl = typeof result.html_url === 'string'
                     ? result.html_url
                     : typeof result.url === 'string' ? result.url : undefined;
@@ -1494,6 +1527,8 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
         }
     }
     // Never retry the mutation. A fresh read may only confirm whether it landed.
+    if (automatic)
+        return postError('outcomeUnknown: reconcile the saved marker before proceeding', { postAttempted: true, outcomeUnknown: true });
     try {
         const reviews = await boundedReviewsForRecovery(payload, spawn);
         const recovered = recoveredMarkerOnHead(reviews, payload.target, finalSnapshot.headSha, actor, payload, digest);
@@ -1535,7 +1570,7 @@ async function postReviewLocked(payload: ReviewPayloadV5, spawn: Spawn | undefin
         warnings: [stripSecrets(postResult.stderr || postResult.stdout || '')].filter(Boolean),
     }), { postAttempted: true, outcomeUnknown: true });
 }
-export async function postReview(rawPayload: unknown, context: unknown, { spawn }: { spawn?: Spawn | undefined } = {}) {
+export async function postReview(rawPayload: unknown, context: unknown, options: PostOptions = {}) {
     if (!isUnknownRecord(context) || !POSTING_AGENTS.has(typeof context.agent === 'string' ? context.agent : '')) {
         return postError('caller agent identity mismatch');
     }
@@ -1548,12 +1583,18 @@ export async function postReview(rawPayload: unknown, context: unknown, { spawn 
     }
     if (payload.schemaVersion !== 5)
         return postError('schemas v2/v3/v4 are recognized only for historical marker and idempotency compatibility; create a schema v5 review before posting', { correctable: true });
+    if (options.automatic) {
+        if (payload.submissionMode !== 'complete')
+            return postError('automatic publication requires complete evidence');
+        // Independent reviewers can return the same validated finding.
+        payload.findings = [...new Map(payload.findings.map(finding => [JSON.stringify(finding), finding])).values()];
+    }
     const preflightMarker = markerTag(payload, '0'.repeat(64));
     if (`${preflightMarker}\n${payload.summary}`.length > MAX_BODY_LENGTH)
         return postError(`composed review body exceeds ${MAX_BODY_LENGTH} characters`, { correctable: true });
     const key = postKey(payload);
     try {
-        return await withPostLock(key, () => postReviewLocked(payload, spawn, key));
+        return await withPostLock(key, () => postReviewLocked(payload, options, key));
     }
     catch (error) {
         return postError(`review post coordination failed: ${safeError(error)}`);

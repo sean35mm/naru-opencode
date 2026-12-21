@@ -55,6 +55,7 @@ jobs:
           test -f "$opencode_path"
           test ! -L "$package_root/bin/opencode"
           test -x "$opencode_path"
+          NARU_NATIVE_TEST_REAL_OPENCODE="$opencode_path" node --test .naru-build/tests/native-install.test.mjs
           node .naru-build/scripts/naru-native-capabilities-smoke.mjs "$opencode_path"
           node .naru-build/scripts/naru-compat-smoke.mjs --profile native-v2 --opencode "$opencode_path" --source "$GITHUB_WORKSPACE/.naru-build" --json
 

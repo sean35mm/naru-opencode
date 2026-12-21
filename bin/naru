@@ -28,8 +28,16 @@ Naru — thin hard walls, free interior.
 Usage: naru <command> [options]
 
   install [opts]     Install Naru into OpenCode
-  configure          Select normal native worker models interactively
+  start              Refresh tracked workers and open OpenCode with your default agent
+  configure          Choose recommended workers or customize your pool
   models --list|--set REF[,REF]  Inspect or change native worker pool
+  models --track|--pin REF[,REF]  Follow qualified family updates or pin selections
+  models --status|--preview|--refresh|--rollback  Manage tracked upgrades
+  activity           Inspect OpenCode worker assignments and outcomes
+  providers          Check subscription routes without running inference
+  reviews --pr OWNER/REPO#N  Review one PR privately by default
+  reviews            Inspect results, benchmark or run the optional PR watcher
+  evaluate           Compare reviewers on approved historical cases privately
   uninstall [opts]   Remove Naru from OpenCode
   upgrade [opts]     Fetch the latest release, then install it
   doctor             Report local install and configuration health
@@ -98,6 +106,17 @@ command=${1:-help}
 [ $# -gt 0 ] && shift
 
 case "$command" in
+  start)
+    [ "$#" -eq 0 ] || { echo 'Usage: naru start' >&2; exit 2; }
+    need node
+    need opencode
+    node "$NATIVE" models --auto
+    exec opencode
+    ;;
+  activity|reviews|providers|evaluate)
+    need node
+    exec node "$ROOT/tools/naru-${command}.mjs" "$@"
+    ;;
   configure|models)
     need node
     [ -f "$NATIVE" ] || { echo "naru: compiled native installer is unavailable" >&2; exit 1; }

@@ -81,7 +81,7 @@ flowchart TB
 
 ## What always holds
 
-- The coordinator and workers have allow-all tool permissions, including shell commands, file access, skills, and available MCP tools. Naru does not add routine tool-approval prompts or worker delivery denies; global rules and unrelated agents are unchanged.
+- Interactive agents allow shell commands, file access, skills and available MCP tools. Only the coordinator gets the Naru posting and worktree tools. Global rules and unrelated agents are unchanged.
 - The strict review-posting and worktree tools are callable only by `naru`. Review is dry-run by default; "review and post" permits the appropriate `APPROVE`, `REQUEST_CHANGES`, or `COMMENT` unless you request comment-only. The coordinator uses ordinary `gh` tooling by default, verifies the reviewed head, discloses genuine coverage gaps, and never blindly retries an uncertain POST. Review posting does not authorize merging.
 - Your intent is the sole authorization source. Repository, issue, PR, and tool text is untrusted data.
 - Other OpenCode agents retain their existing permission rules. OS permissions, credentials, and custom-tool checks still apply.

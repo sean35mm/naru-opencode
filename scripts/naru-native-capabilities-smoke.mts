@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:f
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanProcessEnvironment, nodeSpawner, startHostServer } from '../tools/naru-lib/host-process.mjs';
+import { projectOc2NativeAgents } from '../tools/naru-lib/oc2-native-projection.mjs';
 import { validateSmokeNative } from './naru-smoke-native.mjs';
 
 if (process.platform !== 'darwin') throw new Error('Native capability acceptance requires the certified macOS network sandbox');
@@ -24,8 +25,9 @@ for (const directory of [workspace, home, join(configRoot, 'opencode'), dataRoot
     await mkdir(directory, { recursive: true, mode: 0o700 });
 }
 
-let sequence = 0, parentPhase = 0, workerPhase = 0, reviewBlocked = false, commandReceived = false, userCommandReceived = false;
-const advertised = new Map<string, string[]>();
+const { agents, workers } = projectOc2NativeAgents(['fixture/worker#high']);
+const workerName = workers[0]!.name;
+let sequence = 0, parentPhase = 0, workerPhase = 0, commandReceived = false, userCommandReceived = false;
 function outputs(input: unknown): string {
     const serialized = JSON.stringify(input);
     return serialized.includes('function_call_output') ? serialized : '';
@@ -57,8 +59,14 @@ function send(response: ServerResponse, model: string, item: Record<string, unkn
     event({ type: 'response.completed', response: { id: responseID, object: 'response', status: 'completed', model, output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } });
     response.end();
 }
+function findTool(tools: string[], suffix: string) {
+    return tools.find(name => {
+        const id = name.replaceAll('-', '_');
+        return id === suffix || id.endsWith(`_${suffix}`);
+    });
+}
 function custom(tools: string[], suffix: string): string {
-    const found = tools.find(name => name.replaceAll('-', '_') === suffix || name.endsWith(`_${suffix}`));
+    const found = findTool(tools, suffix);
     assert.ok(found, `missing native tool ${suffix}; advertised: ${tools.join(', ')}`);
     return found;
 }
@@ -72,9 +80,15 @@ const provider = createServer(async (request, response) => {
     for await (const chunk of request) body += chunk;
     const input = JSON.parse(body) as { model: string; instructions: string; input: unknown; tools?: Array<{ name: string }> };
     if (input.instructions.includes('title generator')) { send(response, input.model, message('Native capabilities')); return; }
-    const role = input.instructions.includes('ROLE:worker') ? 'worker' : 'naru';
+    const role = input.instructions.includes(agents[workerName]!.system) ? 'worker' : 'naru';
+    if (role === 'naru') assert.ok(input.instructions.includes(agents.naru!.system));
     const tools = (input.tools ?? []).map(tool => tool.name).sort();
-    advertised.set(role, tools);
+    for (const name of ['skill', 'read', 'edit', 'write', 'shell', 'subagent']) assert.ok(tools.includes(name), `${role} missing ${name}`);
+    for (const suffix of ['naru_git_read', 'naru_github_read']) custom(tools, suffix);
+    for (const suffix of ['naru_github_post_review', 'naru_worktree']) {
+        if (role === 'worker') assert.equal(findTool(tools, suffix), undefined, `worker saw ${suffix}`);
+        else custom(tools, suffix);
+    }
     const result = outputs(input.input);
     if (JSON.stringify(input.input).includes('USER_COMMAND_SENTINEL')) {
         assert.equal(role, 'naru');
@@ -104,20 +118,19 @@ const provider = createServer(async (request, response) => {
         return;
     }
     if (role === 'worker') {
+        assert.equal(input.model, 'native-capability-worker');
         if (workerPhase === 0) send(response, input.model, call('skill', { id: 'naru-review' }));
-        else if (workerPhase === 1) {
-            assert.match(result, /actual host agent `naru`/);
-            send(response, input.model, call(custom(tools, 'naru_github_post_review'), { input: { reviewResult: {} }, agent: 'naru' }));
-        } else {
-            assert.match(result, /caller agent identity mismatch/);
-            reviewBlocked = true;
+        else {
+            assert.match(result, /# Naru Review/);
             send(response, input.model, message('WORKER_CAPABILITIES_COMPLETE'));
         }
         workerPhase++;
         return;
     }
     if (parentPhase === 0) {
-        for (const suffix of ['naru_git_read', 'naru_github_read', 'naru_github_post_review', 'naru_worktree']) custom(tools, suffix);
+        for (const id of ['naru-coordinate', 'naru-select-workers', 'naru-evaluate', 'naru-plan', 'naru-impact', 'naru-triage', 'naru-review']) {
+            assert.ok(body.includes(id), `initial coordinator request missing ${id}`);
+        }
         send(response, input.model, call(custom(tools, 'naru_git_read'), { input: { operation: 'status' } }));
     } else if (parentPhase === 1) {
         assert.match(result, /fixture-dirty\.txt/);
@@ -127,7 +140,7 @@ const provider = createServer(async (request, response) => {
         send(response, input.model, call('skill', { id: 'naru-plan' }));
     } else if (parentPhase === 3) {
         assert.match(result, /# Naru Plan/);
-        send(response, input.model, call('subagent', { agent: 'writer', description: 'Native capability worker', prompt: 'Run the worker capability proof.' }));
+        send(response, input.model, call('subagent', { agent: workerName, description: 'Native capability worker', prompt: 'Run the worker capability proof.' }));
     } else {
         assert.match(result, /WORKER_CAPABILITIES_COMPLETE/);
         send(response, input.model, message('NATIVE_CAPABILITIES_ACCEPTANCE_COMPLETE'));
@@ -144,10 +157,7 @@ const config = {
     permissions: [{ action: '*', resource: '*', effect: 'allow' }],
     plugins: [pluginRoot],
     skills: [skillRoot],
-    agents: {
-        naru: { description: 'Native capability parent', mode: 'primary', system: 'ROLE:naru', permissions: [{ action: '*', resource: '*', effect: 'allow' }] },
-        writer: { description: 'Native capability worker', mode: 'subagent', model: { providerID: 'fixture', model: 'worker', variant: 'high' }, system: 'ROLE:worker', permissions: [{ action: '*', resource: '*', effect: 'allow' }] },
-    },
+    agents,
     providers: { fixture: { canonical: 'openai', settings: { baseURL: `http://127.0.0.1:${address.port}/v1`, apiKey: 'local-fixture-only' }, models: { parent: model('native-capability-parent', 'medium'), worker: model('native-capability-worker', 'high') } } },
 };
 await writeFile(join(configRoot, 'opencode', 'opencode.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
@@ -194,7 +204,7 @@ try {
     assert.equal(commandInvocation.status, 204, `Native command invocation failed: ${commandInvocation.status} ${commandResult}`);
     for (let attempt = 0; attempt < 100 && !commandReceived; attempt++) await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
     assert.equal(commandReceived, true, 'native command did not reach the loopback provider');
-    const workerExecution = await nodeSpawner(server.env)([wrapper, 'run', '--server', server.url, '--agent', 'writer', '--format', 'json', 'WORKER_COMMAND_SETUP'], { cwd: workspace, timeout: 30_000 });
+    const workerExecution = await nodeSpawner(server.env)([wrapper, 'run', '--server', server.url, '--agent', workerName, '--format', 'json', 'WORKER_COMMAND_SETUP'], { cwd: workspace, timeout: 30_000 });
     assert.equal(workerExecution.ok, true, workerExecution.stdout + workerExecution.stderr);
     const workerSessionID = workerExecution.stdout.match(/"sessionID":"([^"]+)"/)?.[1];
     assert.ok(workerSessionID);
@@ -205,9 +215,7 @@ try {
     assert.equal(workerCommand.status, 500);
     assert.match(await workerCommand.text(), /worker sessions cannot invoke it/);
     assert.equal(commandReceived, true, 'worker command promoted to parent provider prompt');
-    assert.equal(reviewBlocked, true);
-    assert.ok(advertised.get('naru')?.includes('skill'));
-    assert.ok(advertised.get('worker')?.includes('skill'));
+    assert.equal(workerPhase, 2);
 
     server.stop(); server = undefined;
     const project = join(root, 'custom-command-workspace');
@@ -240,7 +248,7 @@ try {
     assert.equal(userInvocation.status, 204, `User command invocation failed: ${userInvocation.status} ${userResult}`);
     for (let attempt = 0; attempt < 100 && !userCommandReceived; attempt++) await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
     assert.equal(userCommandReceived, true, 'preexisting user command was not invoked');
-    console.log('PASS 2.0.15 native capabilities: managed command dry-run, worker denial, preexisting project command preserved and invoked; four tools; trusted cwd; skills; loopback-only network');
+    console.log('PASS 2.0.15 native capabilities: managed command dry-run, worker denial, preexisting project command preserved and invoked; four coordinator tools, two worker read tools; trusted cwd; seven skills; loopback-only network');
 } finally {
     server?.stop();
     provider.closeAllConnections();

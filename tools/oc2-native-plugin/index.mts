@@ -60,6 +60,9 @@ function commandArguments(text: string): string {
     const args = text.trim().replace(/^\/?naru(?:\s+|$)/, '');
     const tokens = args.split(/\s+/);
     const targets = tokens.slice(1).filter(token => !token.startsWith('--'));
+    if (tokens.includes('--concise') && tokens.includes('--detailed')) {
+        throw new Error('Choose either --concise or --detailed for the entire PR list.');
+    }
     if (/[\r\n\0]/.test(text) || tokens[0] !== 'ship-review' || targets.length === 0 ||
         targets.some(token => !/^(?:[\w.-]+\/[\w.-]+#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+|#?\d+)$/.test(token)) ||
         tokens.slice(1).some(token => token.startsWith('--') && !['--dry-run', '--comment-only', '--standard', '--concise', '--detailed'].includes(token))) {

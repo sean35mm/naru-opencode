@@ -33,6 +33,18 @@ curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstr
 
 Releases live under `~/.naru/versions/<version>` with `~/.naru/current` pointing at the active one, so an upgrade keeps the previous release on disk.
 
+When upgrading from 0.13.2, the CLI can switch versions before the OpenCode install finishes. If the installer refuses a conflict such as `opencode.jsonc`, your previous OpenCode package remains in place. Resolve the conflict, retry `naru upgrade`, run `naru doctor` and restart OpenCode.
+
+To return to a previous release, back up your configuration and rerun the bootstrap with its exact tag, then reinstall in the same directory. For example:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh -s -- --version v0.13.2
+naru install
+naru doctor
+```
+
+Restart OpenCode. `naru models --rollback` only restores worker pins.
+
 ## Install from a clone
 
 ```sh
@@ -52,7 +64,7 @@ In a checkout, `install.sh` runs the built copy under `.naru-build/`, so build f
 - `.naru-native/profile.json`, `ownership.json`, `manifest.json`: the selected worker models, the agents Naru owns, and a hash of every package file.
 - `opencode.json`: the `naru` agent, one agent per configured worker, and the plugin and skills paths. Unrelated settings are preserved and no parent model is set.
 
-Restart OpenCode after installing, choose the coordinator's model in OpenCode, and select `naru` in the agent picker or run `opencode --agent naru`.
+Run `naru start` after installing. OpenCode keeps your default agent. Select `naru` in the agent picker if needed, then choose the coordinator's model.
 
 ## Choose workers
 

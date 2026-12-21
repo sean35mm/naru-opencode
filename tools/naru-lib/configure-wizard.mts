@@ -1,6 +1,6 @@
 import { autocompleteMultiselect, confirm as clackConfirm, isCancel, select, text } from '@clack/prompts';
 import type { Readable, Writable } from 'node:stream';
-import type { HostCatalogueModel } from './host-process.mjs';
+import type { HostCatalogue, HostCatalogueModel } from './host-process.mjs';
 export interface WizardPrompt {
     message(value: string): void;
     input(label: string): Promise<string>;
@@ -11,6 +11,68 @@ export interface WizardPrompt {
 
 export class WizardCancelled extends Error { constructor(readonly authenticationMayHaveChanged = false) { super('Naru setup cancelled'); } }
 const maximumWorkerReferences = 32;
+const families = [
+    /^openai\/gpt-\d+\.\d+-(?:astra|sol)$/,
+    /^claude-agent\/(?:claude-)?(?:opus|sonnet|haiku)(?:-\d+[.-]\d+)?$/,
+    /^(?:xai|opencode-go)\/grok-\d+\.\d+$/,
+    /^opencode-go\/deepseek-v\d+\.\d+-flash$/,
+    /^opencode-go\/glm-\d+\.\d+-flash$/,
+];
+
+function recommendedAdditions(catalogue: HostCatalogue, integrations: unknown, existing: string[]) {
+    if (!Array.isArray(integrations)) return [];
+    const connected = new Set<string>(), seen = new Set<string>();
+    for (const row of integrations) {
+        if (typeof row?.id !== 'string' || seen.has(row.id)) return [];
+        seen.add(row.id);
+        if (!Array.isArray(row.connections) || !row.connections.length) continue;
+        const go = row.id === 'opencode-go';
+        if (row.connections.every((c: { type?: string; method?: string }) =>
+            (c?.type === 'credential' && (c.method === 'oauth' || (go && c.method === 'key')
+                || (row.id === 'claude-agent' && c.method === 'external'))) ||
+            (go && c?.type === 'env'))) connected.add(row.id);
+    }
+    const byVersion = new Intl.Collator('en', { numeric: true });
+    const candidates = (catalogue.entries ?? []).filter(entry => entry.stable && entry.eligibility === 'eligible'
+        && entry.id === entry.upstreamModelID && connected.has(entry.providerID))
+        .sort((a, b) => b.releasedAt - a.releasedAt || byVersion.compare(b.reference, a.reference));
+    const additions: string[] = [];
+    for (const family of families) {
+        if (existing.length + additions.length >= 4) break;
+        if (existing.some(ref => family.test(ref.split('#')[0]!))) continue;
+        const model = candidates.find(entry => family.test(entry.reference));
+        if (!model) continue;
+        const effort = ['medium', 'high', 'low'].find(id => model.variantIDs.includes(id));
+        additions.push(effort ? `${model.reference}#${effort}` : model.reference);
+    }
+    return additions;
+}
+
+export async function configureWorkers(prompt: WizardPrompt, catalogue: HostCatalogue, integrations: unknown, existing: string[], apply: boolean) {
+    const additions = recommendedAdditions(catalogue, integrations, existing);
+    const choices = [];
+    if (existing.length) {
+        prompt.message(`Saved global workers:\n  ${existing.join('\n  ')}`);
+        choices.push({ value: 'keep', label: 'Keep saved workers unchanged' });
+    }
+    if (additions.length) {
+        prompt.message(`Recommended workers from connected providers:\n  ${additions.join('\n  ')}`);
+        choices.push({ value: 'recommended', label: existing.length ? 'Add recommended workers' : 'Use recommended workers' });
+    } else if (!existing.length) prompt.message('No connected subscription models could be recommended. Check opencode auth list or choose manually.');
+    prompt.message('Check your subscription and quota before using these models.\nTurn off paid fallback to avoid unexpected charges.');
+    choices.push({ value: 'custom', label: 'Choose workers manually' });
+    const choice = choices.length === 1 ? 'custom' : await prompt.choose('Global worker pool', choices);
+    if (choice === 'keep') return;
+    if (choice === 'custom' && !catalogue.models.length && !existing.length) throw new Error('No eligible workers in OpenCode. Use naru models --set REF[,REF] offline.');
+    const selected = choice === 'recommended' ? [...existing, ...additions] : await selectValidModels(prompt, catalogue.models, existing);
+    if (selected.length === existing.length && selected.every((ref, i) => ref === existing[i])) return;
+    if (apply) {
+        prompt.message(`Proposed global workers:\n  ${selected.join('\n  ')}`);
+        if (!await prompt.confirm('Save these native worker models?')) throw new WizardCancelled();
+    }
+    return selected;
+}
+
 const allVariants = (reference: string): string => `\u0000all-variants:${reference}`;
 const unsafePromptCodePoint = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 export function renderPromptValue(value: string): string {
