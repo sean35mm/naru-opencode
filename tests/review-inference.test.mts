@@ -28,12 +28,17 @@ test('only opted-in Go routes can poll, and direct and Go Grok count once', () =
 
 test('OpenCode owns inference: verify effort before evidence and after completion, deny tools and delete each session', async t => {
     const spawn = childProcess.spawn;
+    let workers: { id: string; mode: string; permissions: unknown; model: { id: string } }[] = [];
     t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
     t.mock.method(childProcess, 'spawn', (exe: string, args: string[], options: SpawnOptions) => {
         assert.equal(exe, 'opencode');
         assert.equal(args[0], 'serve');
         const config = JSON.parse(readFileSync(`${options.env!.XDG_CONFIG_HOME}/opencode/opencode.json`, 'utf8'));
-        assert.deepEqual(config.agents.naru.permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
+        workers = Object.keys(config.agents).filter(id => id !== 'naru').map(id => {
+            const { mode, permissions, model } = config.agents[id];
+            return { id, mode, permissions, model: { ...model, id: model.model } };
+        });
+        if (!workers.length) assert.deepEqual(config.agents.naru.permissions, [{ action: '*', resource: '*', effect: 'deny' }]);
         assert.match(config.agents.naru.system, /primary native OpenCode coordinator/);
         assert.match(config.agents.naru.system, /# Naru Review/);
         assert.equal(config.providers, undefined);
@@ -53,6 +58,27 @@ test('OpenCode owns inference: verify effort before evidence and after completio
         const json = (data: unknown) => Response.json({ location: {}, data });
         if (pathname === '/api/plugin/await-activation') directory = searchParams.get('location[directory]');
         if (pathname === '/api/integration' && (!directory || searchParams.get('location[directory]') !== directory)) return json([]);
+        if (workers.length) {
+            const idle = { type: 'idle', outcome: 'succeeded' };
+            const user = { type: 'user', id: 'msg_1' };
+            const answer = { type: 'assistant', agent, model, finish: 'stop', content: [{ type: 'text', text: 'answer' }] };
+            if (pathname === '/api/agent') return json([{ id: agent, mode: 'primary', permissions: [
+                { action: '*', resource: '*', effect: 'deny' }, { action: 'read', resource: 'review.txt', effect: 'allow' },
+                ...workers.map(w => ({ action: 'subagent', resource: w.id, effect: 'allow' })),
+            ] }, ...workers]);
+            if (pathname === '/api/session/ses_1/message') return json([idle, answer, { type: 'assistant', agent, model, finish: 'tool-calls',
+                content: workers.map((w, i) => ({ type: 'tool', name: 'subagent', state: { status: 'completed', input: { agent: w.id },
+                    metadata: { sessionID: `ses_child${i}`, status: 'completed' } } })) }, user]);
+            const child = /^\/api\/session\/(ses_child(\d))(\/message)?$/.exec(pathname);
+            if (child) {
+                const { id: agent, model } = workers[Number(child[2])]!;
+                if (!child[3]) return json({ id: child[1], parentID: 'ses_1', agent, model, outcome: 'succeeded', time: { created: 1, idle: 2 } });
+                const read = (status: string) => ({ type: 'assistant', agent, model, finish: 'tool-calls', content: [
+                    { type: 'tool', name: 'read', state: { status, input: { path: 'review.txt' }, content: [{ type: 'text', text: '1: evidence' }] } },
+                ] });
+                return json([idle, { ...answer, agent, model }, ...fault === 'denied' ? [] : [read('completed')], read('error'), user]);
+            }
+        }
         switch (pathname) {
             case '/api/plugin/await-activation': return ok();
             case '/api/provider': return json(['openai', 'xai', 'claude-agent'].map(id => ({ id, name: id, activation: 'auto', package: id })));
@@ -87,6 +113,11 @@ test('OpenCode owns inference: verify effort before evidence and after completio
         for (fault of ['before', 'after', 'tool']) await assert.rejects(infer(gpt, 'evidence'), /OpenCode/);
         assert.equal(prompts, 3);
         assert.equal(deleted, 4);
+        const team = { reviewers: [route('claude-agent/opus#high'), gpt], files: undefined };
+        fault = 'denied';
+        await assert.rejects(infer(gpt, 'evidence', team), /did not read all frozen evidence/);
+        fault = 'recovered';
+        assert.equal((await infer(gpt, 'evidence', team)).children?.length, 2);
     });
     fault = 'mixed';
     await withReviewHost(async models => assert.deepEqual([...models], [gpt.model]));
