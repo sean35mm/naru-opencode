@@ -17,6 +17,7 @@ interface WatchOptions {
     database: string;
     once: boolean;
     pullNumber?: number;
+    retryHeld?: boolean;
     intervalSeconds: number;
     review(job: ReviewJob): Promise<ReviewOutcome>;
     reconcile(job: ReconcileJob): Promise<ReviewOutcome>;
@@ -70,7 +71,8 @@ class StaleRevision extends Error {}
 // Only rediscover unsubmitted work from the current open PRs. Never replay a possible POST.
 function release(db: DatabaseSync, id: number, pid: number) {
     const deleted = db.prepare(`DELETE FROM reviews WHERE rowid = ? AND pid = ? AND status = 'reviewing'`).run(id, pid);
-    if (!deleted.changes) db.prepare(`UPDATE reviews SET pid = NULL, status = 'unknown' WHERE rowid = ? AND pid = ?`).run(id, pid);
+    if (!deleted.changes) db.prepare(`UPDATE reviews SET pid = NULL,
+        status = CASE WHEN status = 'retrying' THEN 'held' ELSE 'unknown' END WHERE rowid = ? AND pid = ?`).run(id, pid);
 }
 
 // Local processes may spend hours in a callback. An elapsed lease cannot safely fence a late POST.
@@ -109,6 +111,7 @@ async function discover(spawn: ReturnType<typeof nodeSpawner>, owner: string, re
 
 export async function watchReviews(options: WatchOptions) {
     const { account, intervalSeconds, once, pullNumber } = options;
+    if (options.retryHeld && pullNumber === undefined) throw new Error('Retry requires one pull request');
     if (pullNumber !== undefined && (!once || !isPositiveInteger(pullNumber) || options.repositories.length !== 1))
         throw new Error('Single-PR reviews require exactly one repository and one revision check');
     if (!isSafeOwner(account) || !options.repositories.length) throw new Error('Expected a GitHub account and repositories');
@@ -128,6 +131,10 @@ export async function watchReviews(options: WatchOptions) {
     try {
         const claim = db.prepare(`INSERT OR IGNORE INTO reviews(account, owner, repo, number, headSha, baseSha, status, pid)
             VALUES (?, ?, ?, ?, ?, ?, 'reviewing', ?) RETURNING rowid`);
+        // Retain the last hold until the private retry finishes. Only 'reviewing' can transition to 'posting'.
+        const retry = db.prepare(`UPDATE OR IGNORE reviews SET status = 'retrying', pid = ?
+            WHERE account = ? AND owner = ? AND repo = ? AND number = ? AND headSha = ? AND baseSha = ?
+            AND status = 'held' AND pid IS NULL AND marker IS NULL RETURNING rowid`);
         const recover = db.prepare(`UPDATE OR IGNORE reviews SET pid = ? WHERE rowid = ? AND status = 'unknown' AND pid IS NULL`);
         // A base change permits fresh analysis, but cannot clear a possible POST on this head.
         const posting = db.prepare(`UPDATE reviews AS current SET status = 'posting', marker = ?, updatedAt = CURRENT_TIMESTAMP
@@ -175,7 +182,8 @@ export async function watchReviews(options: WatchOptions) {
                     }
                     for (const revision of await discover(spawn, owner, repo, pullNumber)) {
                         const key = [account, owner, repo, revision.number, revision.headSha, revision.baseSha];
-                        const row = claim.get(...key, process.pid);
+                        const row = options.retryHeld ? retry.get(process.pid, ...key) : claim.get(...key, process.pid);
+                        if (options.retryHeld && !row) throw new Error('No eligible held review for this revision');
                         try { if (row) await execute(Number(row.rowid), revision); }
                         catch (error) {
                             if (pullNumber !== undefined || !(error instanceof InsufficientReviewers)) throw error;

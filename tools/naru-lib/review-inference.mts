@@ -187,7 +187,7 @@ async function infer(host: Host, route: ReviewRoute, prompt: string, workers: Na
     const path = `session/${session.id}`;
     try {
         if (session.agent !== 'naru' || !matches(session.model, route.model)) throw new Error('OpenCode changed the review agent, model or effort');
-        const start = Date.now(), signal = AbortSignal.timeout(300_000);
+        const start = Date.now(), signal = AbortSignal.timeout(workers.length ? 600_000 : 300_000);
         const submitted = await request(host, `${path}/prompt`, 'POST', { text: prompt });
         if (!isPlainObject(submitted) || submitted.sessionID !== session.id || typeof submitted.id !== 'string') throw new Error('OpenCode rejected review');
         while (true) {
@@ -231,7 +231,9 @@ async function isolatedHost<T>(run: (models: Set<string>, host: Host, workers: N
             const reads: NativePermissionRule[] = [{ action: 'read', resource: 'review.txt', effect: 'allow' }];
             if (team.files) reads.push({ action: 'read', resource: 'source/**', effect: 'allow' }, { action: 'read', resource: 'source', effect: 'allow' });
             naru.permissions.push(...reads);
-            naru.system += `\nDispatch both named workers once in parallel in the same turn. Give complementary angles without suggesting a verdict. Each has the complete assignment and evidence in review.txt. After both results arrive, resolve their claims against the evidence. Preserve the path and exact body of confirmed blockers. Return the requested JSON yourself. No delivery.`;
+            naru.system += `\nDispatch both named workers once in parallel in the same turn. Give complementary angles without suggesting a verdict. Each has the complete assignment and evidence in review.txt.
+If either worker is still running, immediately reply with the single word WAITING. OpenCode delivers background results between turns. Repeat WAITING if only one result has arrived. This interim reply is separate from the final JSON.
+After both results arrive, resolve their claims against the evidence. Preserve the path and exact body of confirmed blockers. Return the requested JSON yourself. No delivery.`;
             for (const { name } of workers) {
                 naru.permissions.push({ action: 'subagent', resource: name, effect: 'allow' });
                 const worker = agents[name]!;

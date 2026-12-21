@@ -15,13 +15,15 @@ import { isPlainObject, isPositiveInteger, safeError } from './naru-lib/validate
 
 const database = join(reviewHome, 'reviews.sqlite');
 const usage = `Usage: naru reviews [--list] [--json]
-       naru reviews --pr OWNER/REPO#N [--checkout] [--json | --publish comments|formal]
+       naru reviews --pr OWNER/REPO#N [--checkout] [--retry-held] [--json]
+       naru reviews --pr OWNER/REPO#N [--checkout] --publish comments|formal
        naru reviews --once|--watch [--checkout] [--publish comments|formal]
        naru reviews --benchmark
 
 Read local results by default. --pr checks one requested revision. Only Go
 routes participate in --once and --watch (all repositories, every five minutes).
 --benchmark uses subscription quota on synthetic examples and never publishes.
+--retry-held reruns one held revision privately, only if no submission was attempted.
 --checkout lets reviewers request source excerpts from the exact PR head, including unchanged files.
 Results stay private unless you opt into GitHub submissions for this run.
 Configure account, repositories and routes in ~/.naru/reviews.json (mode 600).`;
@@ -50,9 +52,11 @@ async function main() {
     const { values } = parseArgs({ options: {
         list: { type: 'boolean' }, once: { type: 'boolean' }, watch: { type: 'boolean' }, json: { type: 'boolean' },
         pr: { type: 'string', multiple: true }, benchmark: { type: 'boolean' }, checkout: { type: 'boolean' },
+        'retry-held': { type: 'boolean' },
         publish: { type: 'string', multiple: true }, help: { type: 'boolean', short: 'h' },
     } });
     if (values.help) return console.log(usage);
+    if (values['retry-held'] && (!values.pr || values.publish)) throw new Error(usage);
     if (values.checkout && !values.once && !values.watch && !values.pr) throw new Error(usage);
     if ([values.list, values.once, values.watch, values.pr, values.benchmark].filter(Boolean).length > 1
         || (values.pr && values.pr.length !== 1) || (values.benchmark && values.publish)) throw new Error(usage);
@@ -81,7 +85,7 @@ async function main() {
     if (values.pr && (!repository || !repositories.includes(repository) || extra !== undefined || !number
         || !/^[1-9]\d*$/.test(number) || !isPositiveInteger(Number(number)))) throw new Error('Use --pr OWNER/REPO#N for a configured repository');
     const spawn = nodeSpawner({ ...process.env, GH_HOST: 'github.com', GH_PROMPT_DISABLED: '1' });
-    const review = await watchReviews({ account, database, once: !values.watch, intervalSeconds: 300,
+    const review = await watchReviews({ account, database, once: !values.watch, intervalSeconds: 300, retryHeld: !!values['retry-held'],
         ...(repository ? { repositories: [repository], pullNumber: Number(number) } : { repositories }),
         review: job => withReviewHost(async (models, infer) => {
             const repo = `${job.owner}/${job.repo}`;

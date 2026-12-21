@@ -34,7 +34,7 @@ description: Review selected repositories privately and authorize GitHub submiss
 
 ## How Naru selects reviewers
 
-For Amp or another client, run `naru reviews --pr 'owner/repo#123' --json` from a trusted directory. This private command returns one object for the configured account and exact base and head, including `status`, `cached` and `result`. Check both SHAs against GitHub before reporting a verdict. Read `result.sessions` for observed models and the coordinator's full report. A `held`, `busy`, `reviewing`, `posting` or `unknown` status is not a clear verdict. Omit `--publish`: this mode never submits a review. Without `--pr`, `--json` lists the entire private history.
+For Amp or another client, run `naru reviews --pr 'owner/repo#123' --json` from a trusted directory. This private command returns one object for the configured account and exact base and head, including `status`, `cached` and `result`. Check both SHAs against GitHub before reporting a verdict. Read `result.sessions` for observed models and the coordinator's full report. Only `private` and `posted` indicate finished assessments. Omit `--publish`: this mode never submits a review. Without `--pr`, `--json` lists the entire private history.
 
 `--pr` checks one open, non-draft PR. Only you should start it. `--once` and `--watch` require `"unattended": true` on at least two Go families, for example `opencode-go/deepseek-v4.1-flash#high` and `opencode-go/glm-5.3-flash#high`. Polling includes **all open, non-draft PRs** in scope, including contributions from forks. Stop a foreground watcher with Ctrl+C. Restart it after editing settings.
 
@@ -44,7 +44,9 @@ Native Naru coordinates every review on the third eligible family, or the second
 
 The team uses the interactive review skill to look for concrete regressions, including nonblocking ones. `naru reviews` shows the coordinator's findings. `naru reviews --json` also includes individual reports. The CLI applies the release threshold separately, so a clear release verdict can still have private findings.
 
-Each review uses one coordinator session and two child sessions. Reads, delegation and background notifications can each add provider calls. The CLI waits up to five minutes for synthesis and does not automatically rerun a malformed review.
+Each review uses one coordinator session and two child sessions. Reads, delegation and background notifications can each add provider calls. The CLI allows ten minutes for the team to finish and does not automatically rerun a malformed review.
+
+After a timeout or other hold, run `naru reviews --pr 'owner/repo#123' --retry-held --json` to review that exact revision privately again. A completed retry replaces the held result. An interrupted retry restores the hold. Naru refuses retries after a submission attempt, on a new revision, during another review or with `--publish`.
 
 Naru can use a partial report alongside a complete one for a private decision. Missing worker receipts, incomplete evidence, initial inputs over 100 KiB, failed requests and unresolved or invalid final decisions hold the review. Coverage acknowledgements cannot prove what a model understood.
 

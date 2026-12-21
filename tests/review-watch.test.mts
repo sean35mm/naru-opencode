@@ -37,7 +37,7 @@ else if (endpoint === 'repos/org/app/pulls?state=open&per_page=100' && args.incl
     console.log(fs.readFileSync('pages','utf8'));
 } else process.exit(3);
 `, { mode: 0o700 });
-    const run = (review = '', reconcile = '', once = true, single = false) => promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    const run = (review = '', reconcile = '', once = true, single: boolean | 'retry' = false) => promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
         import { appendFileSync, writeFileSync } from 'node:fs';
         import { StatementSync } from 'node:sqlite';
         import timers from 'node:timers/promises';
@@ -53,6 +53,7 @@ else if (endpoint === 'repos/org/app/pulls?state=open&per_page=100' && args.incl
         }
         const { watchReviews } = await import('${watcher.href}');
         const result = await watchReviews({ repositories: ${single ? "['Org/App'], pullNumber: 17" : "['Org/App', 'org/app']"}, account: 'viewer', database: 'reviews.db', once: ${once}, intervalSeconds: 10,
+            retryHeld: ${single === 'retry'},
             review: async job => {
                 appendFileSync('reviews', job.number + '\\n');
                 ${review}
@@ -104,6 +105,25 @@ test('manual discovery fetches one PR and shares duplicate protection with polli
     await run();
     assert.deepEqual(await manual(), { ...first, cached: true });
     assert.deepEqual(lines('reviews'), ['17', '18', '17']);
+});
+
+test('private retries preserve interrupted holds and cannot reopen a submitted or completed revision', async t => {
+    const { run, write, records } = fixture(t);
+    const retry = (body = '') => run(body, '', true, 'retry');
+    const hold = `return { status: 'held', result: 'timeout' };`;
+    await run(hold);
+    await assert.rejects(retry(`process.kill(process.pid, 'SIGKILL');`), { signal: 'SIGKILL' });
+    await run();
+    assert.equal(records()[0]?.result, 'timeout');
+    await assert.rejects(retry(`await job.beforePost('marker');`), /no longer eligible/);
+    const results = await Promise.allSettled([retry(), retry()]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(records()[0]?.status, 'private');
+    await assert.rejects(retry(), /No eligible held review/);
+    write('live', { ...pull, head: { sha: 'c'.repeat(40) } });
+    await assert.rejects(retry(), /No eligible held review/);
+    await run(`await job.beforePost('marker'); ${hold}`, '', true, true);
+    await assert.rejects(retry(), /No eligible held review/);
 });
 
 test('three processes share paginated work and unchanged polls skip completed revisions', async t => {
