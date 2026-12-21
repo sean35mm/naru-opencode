@@ -26,7 +26,7 @@ The bootstrap downloads a checksum-verified release into `~/.naru` and installs 
 
 The installer requires strict JSON and refuses to proceed when it finds `opencode.jsonc`, an existing `naru` command, or assets from a v1 install (`agents/naru.md`, `plugins/naru-dispatch.js`, `.naru-install.json`). It never deletes or converts them for you. If you are upgrading from a v1 install, remove it first with `naru uninstall --legacy` from Naru 0.9.0 (the last release that shipped it), or delete those files by hand, then run `naru install`.
 
-Restart OpenCode after installing, then select `naru` in the agent picker or run `opencode --agent naru`.
+Run `naru start` after installing. OpenCode keeps your default agent. Select `naru` in the agent picker if it isn't already active.
 
 From a clone:
 
@@ -61,7 +61,7 @@ naru models --preview
 naru start
 ```
 
-`naru start` checks for eligible replacements and verifies the registered workers before launching a fresh OpenCode session. Direct OpenCode launches skip this check. Use `naru models --status` to inspect pins and `naru models --rollback` to undo an upgrade. Naru cannot verify your provider's billing settings independently.
+If you track workers, `naru start` checks for eligible replacements and verifies the registered workers before launching OpenCode. Direct OpenCode launches skip this check. Use `naru models --status` to inspect pins and `naru models --rollback` to undo an upgrade. Naru cannot verify your provider's billing settings independently.
 
 The coordinator reports assignments and outcomes in chat. Run `naru activity` in another terminal in the same project to check actual models and efforts, elapsed time, pending work and failures. [Activity details](docs/activity.md) include private conversation excerpts and commands to reopen sessions.
 

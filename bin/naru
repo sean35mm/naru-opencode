@@ -28,7 +28,7 @@ Naru — thin hard walls, free interior.
 Usage: naru <command> [options]
 
   install [opts]     Install Naru into OpenCode
-  start              Refresh tracked workers and start OpenCode as naru
+  start              Refresh tracked workers and open OpenCode with your default agent
   configure          Choose recommended workers or customize your pool
   models --list|--set REF[,REF]  Inspect or change native worker pool
   models --track|--pin REF[,REF]  Follow qualified family updates or pin selections
@@ -111,7 +111,7 @@ case "$command" in
     need node
     need opencode
     node "$NATIVE" models --auto
-    exec opencode --agent naru
+    exec opencode
     ;;
   activity|reviews|providers|evaluate)
     need node

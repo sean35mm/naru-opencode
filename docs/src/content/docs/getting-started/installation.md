@@ -64,7 +64,7 @@ In a checkout, `install.sh` runs the built copy under `.naru-build/`, so build f
 - `.naru-native/profile.json`, `ownership.json`, `manifest.json`: the selected worker models, the agents Naru owns, and a hash of every package file.
 - `opencode.json`: the `naru` agent, one agent per configured worker, and the plugin and skills paths. Unrelated settings are preserved and no parent model is set.
 
-Restart OpenCode after installing, choose the coordinator's model in OpenCode, and select `naru` in the agent picker or run `opencode --agent naru`.
+Run `naru start` after installing. OpenCode keeps your default agent. Select `naru` in the agent picker if needed, then choose the coordinator's model.
 
 ## Choose workers
 

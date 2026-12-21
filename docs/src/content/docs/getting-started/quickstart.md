@@ -22,11 +22,13 @@ This offers models from OpenCode's catalogue and saves the ones you choose as wo
 
 ## 3. Select the coordinator
 
-Restart OpenCode, choose a model for the coordinator as you normally would, then pick **`naru`** in the agent picker or start OpenCode with it:
+Start OpenCode from your project directory:
 
 ```sh
-opencode --agent naru
+naru start
 ```
+
+OpenCode keeps your default agent. Pick **`naru`** if it isn't already active, then choose a model for the coordinator.
 
 ## 4. Ask for something
 
