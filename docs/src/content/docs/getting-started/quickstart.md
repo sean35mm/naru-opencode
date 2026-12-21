@@ -6,11 +6,16 @@ description: Install Naru, pick worker models, select the coordinator, and ask f
 ## 1. Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh
+curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh -s -- --modify-path
+```
+
+This installs only the `naru` command and adds it to `PATH` in your shell profile. Open a new terminal, then run:
+
+```sh
 naru install
 ```
 
-The bootstrap installs only the `naru` command. `naru install` registers Naru in `~/.config/opencode` and prints what it changed (`--dry-run` shows the plan without writing). You need OpenCode 2.0.15 or a later stable release on `PATH`, and Node 24.
+`naru install` registers Naru in `~/.config/opencode` and prints what it changed (`--dry-run` shows the plan without writing). You need OpenCode 2.0.15 or a later stable release on `PATH`, and Node 24.
 
 ## 2. Pick workers
 
