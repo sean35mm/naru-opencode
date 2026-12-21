@@ -8,11 +8,16 @@ Naru needs OpenCode **>= 2.0.15** on `PATH` (2.0.15 is the tested build) and Nod
 ## Quick install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh
+curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh -s -- --modify-path
+```
+
+Open a new terminal, then run:
+
+```sh
 naru install
 ```
 
-The bootstrap downloads a checksum-verified release into `~/.naru` and installs one file, the `naru` command. It does not read or modify your OpenCode configuration, and it edits a shell profile only if you pass `--modify-path`; otherwise it prints the `PATH` line for you to add. To install an exact version:
+The bootstrap downloads a checksum-verified release into `~/.naru` and installs one file, the `naru` command. It does not read or modify your OpenCode configuration. `--modify-path` adds `~/.naru/bin` to `PATH` in your shell profile. Without it, the bootstrap leaves your profile alone and prints the line for you to add. To install an exact version:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh -s -- --version vX.Y.Z
