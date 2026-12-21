@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, lstat, mkdtemp, rm } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { renderPromptValue, selectValidModels, TerminalWizardPrompt, WizardCancelled, type WizardPrompt } from '../tools/naru-lib/configure-wizard.mjs';
+import { configureWorkers, renderPromptValue, selectValidModels, TerminalWizardPrompt, WizardCancelled, type WizardPrompt } from '../tools/naru-lib/configure-wizard.mjs';
+import { installNative, nativeModels } from '../tools/naru-lib/native-install.mjs';
 import type { HostCatalogue } from '../tools/naru-lib/host-process.mjs';
 
 const model = { id: 'tool_worker', providerID: 'fixture', name: 'Tool Worker', reference: 'fixture/tool_worker', capabilities: { tools: true, input: ['text'], output: ['text'] }, variantIDs: ['fast'] };
@@ -27,6 +28,30 @@ class Prompt implements WizardPrompt {
     async confirm() { const value = this.answers.confirm?.shift(); if (value === undefined) throw new Error('Unexpected confirmation'); return value; }
     async selectModels(models: typeof catalogue.models, initial: string[]) { this.modelOptions.push(models.map(value => value.reference)); this.modelInitials.push([...initial]); const value = this.answers.models?.shift(); if (value instanceof Error) throw value; if (!value) throw new Error('Unexpected model prompt'); return value; }
 }
+
+test('recommendations require connected stable routes, preserve saved workers and count Grok only once', async () => {
+    const entry = (providerID: string, id: string) => ({ ...model, providerID, id, reference: `${providerID}/${id}`, upstreamModelID: id,
+        eligibility: 'eligible' as const, stable: true, limit: { context: 100000 }, releasedAt: 1, variantIDs: ['high', 'medium'] });
+    const entries = [entry('openai', 'gpt-6.2-astra'), entry('openai', 'gpt-6.3-astra'), entry('claude-agent', 'opus'),
+        entry('xai', 'grok-4.7'), entry('opencode-go', 'grok-4.7'), entry('opencode-go', 'deepseek-v4.1-flash'), entry('opencode-go', 'glm-5.3-flash'),
+        { ...entry('openai', 'gpt-6.4-astra'), stable: false }, { ...entry('openai', 'gpt-6.5-astra'), upstreamModelID: 'alias' },
+        { ...entry('xai', 'grok-4.8'), eligibility: 'excluded' as const }];
+    const host = { ...catalogue, entries, models: entries.filter(e => e.eligibility === 'eligible') };
+    const oauth = { type: 'credential', method: 'oauth' }, key = { type: 'credential', method: 'key' };
+    const connections = ['openai', 'claude-agent', 'xai', 'opencode-go'].map(id => ({ id, connections: [id === 'opencode-go' ? key : oauth] }));
+    connections.find(row => row.id === 'claude-agent')!.connections = [{ type: 'credential', method: 'external' }];
+    const preview = new Prompt({ choose: ['recommended'] });
+    assert.deepEqual(await configureWorkers(preview, host, connections, [], false),
+        ['openai/gpt-6.3-astra#medium', 'claude-agent/opus#medium', 'xai/grok-4.7#medium', 'opencode-go/deepseek-v4.1-flash#medium']);
+    const saved = ['retired/worker', 'opencode-go/grok-4.6#high'];
+    const add = new Prompt({ choose: ['recommended'], confirm: [true] });
+    assert.deepEqual(await configureWorkers(add, host, connections, saved, true), [...saved, 'openai/gpt-6.3-astra#medium', 'claude-agent/opus#medium']);
+    assert.equal(add.choices[0]![0]!.value, 'keep');
+    const custom = new Prompt({ choose: ['custom'], models: [saved] });
+    await configureWorkers(custom, host, [{ id: 'openai', connections: [key, oauth] }, { id: 'claude-agent', connections: [] }], saved, true);
+    assert.deepEqual(custom.choices[0]!.map(choice => choice.value), ['keep', 'custom']);
+    assert.deepEqual(custom.modelInitials, [saved]);
+});
 
 test('all advertised variants expand to exact references; Fast is a separate catalogue model, not an inferred variant', async () => {
     const variants = { ...model, variantIDs: ['none', 'low', 'medium', 'high', 'xhigh', 'max'] };
@@ -106,7 +131,7 @@ else:
  os.kill(pid,signal.SIGKILL); os.waitpid(pid,0); sys.stdout.buffer.write(output); print('PTY timeout',file=sys.stderr); sys.exit(124)
 sys.stdout.buffer.write(output); sys.exit(os.waitstatus_to_exitcode(status))`;
         const child = spawn('/usr/bin/python3', ['-c', driver, process.execPath, source, JSON.stringify(keys), startMarker], {
-            cwd, env: { ...process.env, NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'],
+            cwd, env: { ...process.env, TERM: 'xterm-256color', NO_COLOR: '1' }, stdio: ['pipe', 'pipe', 'pipe'],
         });
         let output = '', stderr = ''; child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
         child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
@@ -120,6 +145,38 @@ sys.stdout.buffer.write(output); sys.exit(os.waitstatus_to_exitcode(status))`;
         return { output, result: JSON.parse(match[1]!) };
     } finally { await rm(cwd, { recursive: true, force: true }); }
 }
+
+test('configure previews exact workers, defaults to cancel and writes only after terminal approval', { skip: !supportsPty }, async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'naru-configure-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const root = join(dir, 'config'), executable = join(dir, 'opencode.cjs'), log = join(dir, 'requests');
+    await writeFile(executable, `#!${process.execPath}
+if (process.argv[2] === '--version') { console.log('2.0.15'); process.exit(); }
+require('node:http').createServer((req,res) => {
+ const path = req.url.split('?')[0]; require('node:fs').appendFileSync(${JSON.stringify(log)}, req.method+' '+path+'\\n');
+ const id='gpt-6.3-astra';
+ if (path==='/api/plugin/await-activation') return res.writeHead(204).end();
+ const data = {
+  '/api/provider': [{id:'openai',name:'OpenAI',activation:'auto',package:'fixture'}],
+  '/api/model': [{id,modelID:id,providerID:'openai',name:id,enabled:true,status:'active',variants:[{id:'high'}],cost:[],time:{released:1},limit:{context:100000},capabilities:${JSON.stringify(model.capabilities)}}],
+  '/api/integration': [{id:'openai',connections:[{type:'credential',method:'oauth'}]}]
+ }[path]; res.end(JSON.stringify({location:{},data}));
+}).listen(0,'127.0.0.1',function(){console.log(JSON.stringify({url:'http://127.0.0.1:'+this.address().port}))});`, { mode: 0o700 });
+    await installNative(root, built, true, undefined, {}, executable);
+    const source = `import { runNative } from ${JSON.stringify(pathToFileURL(join(built, 'tools/naru-native.mjs')).href)};
+try { await runNative(${JSON.stringify(['configure', '--dir', root, '--opencode', executable])}, ${JSON.stringify(built)}); }
+catch(e) { if(e.message!=='Naru setup cancelled') throw e; }
+console.log('NARU_RESULT:'+JSON.stringify({raw:process.stdin.isRaw}));`;
+    const cancel = await runPtyHarness(source, ['\r', '\r'], 'Global worker pool');
+    assert.match(cancel.output, /Proposed global workers:\s+openai\/gpt-6.3-astra#high/);
+    assert.deepEqual(await nativeModels(root), []);
+    const save = await runPtyHarness(source, ['\r', '\u001b[A', '\r'], 'Global worker pool');
+    assert.equal(save.result.raw, false);
+    assert.deepEqual(await nativeModels(root), ['openai/gpt-6.3-astra#high']);
+    const keep = await runPtyHarness(source, ['\r'], 'Global worker pool');
+    assert.match(keep.output, /Saved workers unchanged/);
+    assert.equal(await readFile(log, 'utf8'), 'POST /api/plugin/await-activation\nGET /api/provider\nGET /api/model\nGET /api/integration\n'.repeat(3));
+});
 
 test('native Clack model picker filters live, preserves hidden selections, toggles multiple workers, and restores the terminal', { skip: !supportsPty }, async () => {
     const isolated = await mkdtemp(join(tmpdir(), 'naru-wizard-installed-'));

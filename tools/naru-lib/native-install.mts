@@ -156,14 +156,19 @@ export async function installNative(configRoot: string, sourceRoot: string, appl
         throw error;
     } finally { await rm(staged, { recursive: true, force: true }); }
 }
-export async function nativeModels(configRoot: string, models?: readonly string[], expectedModels?: readonly string[] | null, executable = 'opencode'): Promise<string[]> {
+export async function nativeModelProfile(configRoot: string) {
     const paths = getNativeInstallPaths(configRoot);
     if (!await safeDirectory(configRoot) || !await safeDirectory(paths.state, true) || !await regular(paths.manifestPath) || !await safeDirectory(paths.packageRoot)) throw new Error('Install native Naru before configuring models');
-    if (models === undefined) return (await loadOc2NativeModelProfile(configRoot, profilePaths(configRoot)))?.models ?? [];
+    return loadOc2NativeModelProfile(configRoot, profilePaths(configRoot));
+}
+export async function nativeModels(configRoot: string, models?: readonly string[], expectedModels?: readonly string[] | null, executable = 'opencode', modelUpdate?: NativeConfigAdapters['modelUpdate']): Promise<string[]> {
+    const paths = getNativeInstallPaths(configRoot);
+    const profile = await nativeModelProfile(configRoot);
+    if (models === undefined) return profile?.models ?? [];
     await verifyNativePackage(paths);
     if (await regular(join(configRoot, 'opencode.jsonc'))) throw new Error('Ambiguous OpenCode JSON and JSONC configuration; refusing to change native workers');
     await verifyNativeHostVersion(executable);
-    return (await updateOc2NativeProfile(configRoot, models, { nativePaths: profilePaths(configRoot), nativeAssetRoot: paths.packageRoot, ...(expectedModels !== undefined ? { expectedModels } : {}) })).models;
+    return (await updateOc2NativeProfile(configRoot, models, { nativePaths: profilePaths(configRoot), nativeAssetRoot: paths.packageRoot, ...(expectedModels !== undefined ? { expectedModels } : {}), ...(modelUpdate ? { modelUpdate } : {}) })).models;
 }
 
 // v1 files the native uninstall reports but never removes (0.9.0 `naru uninstall --legacy` owns them).

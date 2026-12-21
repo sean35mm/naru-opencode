@@ -45,7 +45,7 @@ Everything in the advisory group shapes decisions but cannot stop them. A carefu
 
 ## What is enforced
 
-- **Tool access.** `naru` and every worker receive `{ "action": "*", "effect": "allow", "resource": "*" }`. This overrides inherited tool asks and denies for Naru agents only, without changing global rules or unrelated agents. There are no worker delivery denies or routine OpenCode tool-approval prompts.
+- **Tool access.** Interactive Naru agents override inherited tool asks and denies without changing global rules or unrelated agents. Workers deny the two coordinator-only tools, but they can still run shell commands without routine approval prompts.
 - **Tool callers.** `naru-github-post-review` and `naru-worktree` refuse any agent other than `naru`.
 - **Tool inputs.** The Git and GitHub tools validate inputs, build fixed argument arrays, and bound time and output. The optional strict `naru-github-post-review` tool derives its event from evidence, accepts no raw event, and makes at most one POST attempt. These checks do not apply to ordinary coordinator `gh` posting.
 

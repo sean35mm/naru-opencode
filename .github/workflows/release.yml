@@ -168,6 +168,10 @@ jobs:
           root="${work}/naru-${RELEASE_VERSION}"
           test -x "${root}/bin/naru"
           test -f "${root}/install.sh"
+          # Load the standalone CLI modules from the archive without contacting providers.
+          for command in activity providers reviews evaluate; do
+            "${root}/bin/naru" "$command" --help | grep -F "Usage: naru $command "
+          done
           node .naru-build/scripts/naru-compat-smoke.mjs --profile native-v2 --opencode "$(realpath "$work/host/package/bin/opencode")" --source "$root" --json
 
   release:

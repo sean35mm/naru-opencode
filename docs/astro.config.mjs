@@ -64,7 +64,13 @@ export default defineConfig({
           label: 'Workflows',
           items: [
             { label: 'Agents and workers', slug: 'workflows/agents' },
+            { label: 'Model updates', slug: 'model-updates' },
+            { label: 'Swarm activity', slug: 'activity' },
             { label: 'Review lane', slug: 'workflows/review-lane' },
+            { label: 'Automatic PR reviews', slug: 'automatic-reviews' },
+            { label: 'Review subscriptions', slug: 'review-inference' },
+            { label: 'Review benchmark', slug: 'review-benchmark' },
+            { label: 'Historical evaluation', slug: 'evaluation' },
           ],
         },
         {

@@ -33,6 +33,18 @@ curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstr
 
 Releases live under `~/.naru/versions/<version>` with `~/.naru/current` pointing at the active one, so an upgrade keeps the previous release on disk.
 
+When upgrading from 0.13.2, the CLI can switch versions before the OpenCode install finishes. If the installer refuses a conflict such as `opencode.jsonc`, your previous OpenCode package remains in place. Resolve the conflict, retry `naru upgrade`, run `naru doctor` and restart OpenCode.
+
+To return to a previous release, back up your configuration and rerun the bootstrap with its exact tag, then reinstall in the same directory. For example:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sean35mm/naru-opencode/main/bootstrap.sh | sh -s -- --version v0.13.2
+naru install
+naru doctor
+```
+
+Restart OpenCode. `naru models --rollback` only restores worker pins.
+
 ## Install from a clone
 
 ```sh

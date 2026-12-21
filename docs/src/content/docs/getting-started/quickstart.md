@@ -36,7 +36,7 @@ Rate limiting drops valid requests after a deploy. Find out why and fix it.
 
 The coordinator decides how to split the work. Independent pieces go to workers in parallel; small ones it does itself. It reports what changed, which files it touched, and which checks actually ran.
 
-Work stops at local changes. Workers can't push or post to GitHub, and the coordinator is told to act on delivery only when your current request asks for it.
+The coordinator should stop at local changes unless you ask for delivery. Interactive workers have shell access, so this is guidance, not an access restriction. Use trusted projects and credentials.
 
 ## 5. Optional
 

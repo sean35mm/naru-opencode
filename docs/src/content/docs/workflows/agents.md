@@ -34,7 +34,7 @@ flowchart TB
 - evaluate worker results against the source and the task before synthesizing, and run proportionate checks after writes finish;
 - report what changed, every modified path, the checks actually run, and anything incomplete.
 
-There is no mandatory pipeline, agent quota, or fixed phase order.
+There is no mandatory pipeline, agent quota, or fixed phase order. For a disputed finding, the coordinator can send a focused counterexample to an independent worker. It should resolve the disagreement against the code or report the gap. Model votes alone do not settle it.
 
 ## The worker pool
 
@@ -52,13 +52,15 @@ A background dispatch receipt marked running is not a result. The coordinator tr
 
 ## Permission rules
 
-Naru installs one allow-all rule on the coordinator and every worker. OpenCode resolves agent rules after global config, so this overrides inherited tool asks and denies for Naru agents only. Unrelated agents and your global rules are unchanged.
+Naru starts with an allow-all rule on interactive agents, then denies two coordinator-only tools on workers. OpenCode resolves agent rules after global config, so this overrides inherited tool asks and denies for Naru agents only. Unrelated agents and your global rules are unchanged.
 
 | Agent | Action | Effect | Pattern |
 | --- | --- | --- | --- |
 | `naru`, workers | `*` | allow | `*` |
+| workers | `naru-github-post-review` | deny | `*` |
+| workers | `naru-worktree` | deny | `*` |
 
-Shell commands, file access, skills, and available MCP tools run without routine tool-approval prompts. Workers have the same tool permissions as the coordinator, including delivery commands. OS permissions, credentials, tool availability, and custom-tool caller/input checks still apply. Full tool access is not authorization to act outside the user's request or a worker's assignment.
+Shell commands, file access, skills, and available MCP tools run without routine tool-approval prompts. Hiding the two tool schemas does not isolate credentials or block shell delivery commands. OS permissions, credentials, tool availability, and custom-tool caller/input checks still apply. Tool access is not authorization to act outside the user's request or a worker's assignment.
 
 `naru doctor` flags an install whose agents lack the current rules; rerun `naru install` to refresh them.
 

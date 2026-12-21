@@ -1,14 +1,14 @@
 ---
 name: naru-evaluate
-description: Use to evaluate native worker results, verification evidence, delegation quality, and routing decisions.
+description: Evaluates disputed, failed or weakly supported worker results and explicit requests to audit delegation or routing.
 ---
 
 # Naru Evaluate
 
-Evaluate against the assigned outcome, exact scope, source evidence, and checks that actually ran. Distinguish implementation competence, delegation quality, and routing quality; a correct patch does not by itself prove the decomposition or model choice was good.
+Compare the disputed claim with the assigned outcome, owned scope, source and checks actually run. Identify the smallest observation that separates competing accounts. For example, if a worker reports a fix but its test never reached the changed path, exercise that path before judging the patch.
 
-Check ownership, changed paths, diff relevance, checks actually run, and unresolved blockers. A background receipt marked running proves dispatch, not completion; use the native child session ID and host-advertised outcome evidence when relevant. A failed child message outweighs a completed dispatch tool call. Distinguish reviewed completions, handled or reported failures, explicitly superseded work, and pending or unobservable outcomes before claiming requested work done. Scale verification to risk; not every task needs a test or independent corroboration. For material conclusions about model or routing quality, seek independent evidence when proportionate; label absent corroboration and limited samples honestly. Do not turn manual impressions into measured capability claims.
+First align revisions, inputs and assumptions. Give a tie-breaker the competing predictions and missing check without names or vote counts. For a blocked check, fix the prerequisite or use another source of evidence. Retry only when something has changed. Before repeating a write, inspect whether it already took effect.
 
-If correction is needed, continue the original worker by session ID, commission a bounded correction, or make a nonoverlapping direct repair. Keep integrated checks after relevant writes. Return the verdict, supporting evidence, gaps, and next action concisely.
+Separate the result from the assignment and routing. A correct patch can hide overlapping ownership or a missing acceptance criterion. A blocked tool call says nothing about reasoning quality. For routing audits, compare similar assignments, name missing corroboration and limit conclusions to the observed sample.
 
-When repeated evidence suggests prompt improvement, propose a small bounded wording change and the observation behind it. Do not automatically edit user instructions, global prompts, or policy files.
+Synthesize by acceptance criterion. Merge duplicate claims, discard stale evidence and cite the observation that supports or overturns each disputed conclusion. Separate verified outcomes from inferences and open gaps. If evidence is missing, say what would settle the question.

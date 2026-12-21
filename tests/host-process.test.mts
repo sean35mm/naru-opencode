@@ -193,6 +193,8 @@ test('structured catalogue uses providerID/id, filters ineligible entries, and r
 });
 
 test('catalogue model IDs allow safe namespaces without weakening provider IDs or traversal checks', () => {
+    assert.equal(isSafeCatalogueModelID('claude-fable-5-2[1m]'), true);
+    for (const value of ['[1m]', 'team[1m]/alpha', 'alpha[1m][1m]', 'alpha[bad]', 'alpha[1m]#high', '..[1m]']) assert.equal(isSafeCatalogueModelID(value), false);
     for (const value of ['alpha', 'team/alpha', 'org/team/model:v2']) assert.equal(isSafeCatalogueModelID(value), true);
     for (const value of ['', '/alpha', 'alpha/', 'team//alpha', '.', '..', 'team/../alpha', 'team/./alpha', 'team/alpha#high', 'team/alpha\nspoof']) assert.equal(isSafeCatalogueModelID(value), false);
 });

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { defaultNativeConfigRoot, installNative, nativeModels, uninstallNative, validateNativeExecutable, verifyNativeHostVersion } from './naru-lib/native-install.mjs';
-import { fetchHostCatalogue, startHostServer } from './naru-lib/host-process.mjs';
-import { selectValidModels, TerminalWizardPrompt, WizardCancelled } from './naru-lib/configure-wizard.mjs';
+import { defaultNativeConfigRoot, installNative, nativeModelProfile, nativeModels, uninstallNative, validateNativeExecutable, verifyNativeHostVersion } from './naru-lib/native-install.mjs';
+import { boundedResponseJson, fetchHostCatalogue, startHostServer } from './naru-lib/host-process.mjs';
+import { configureWorkers, selectValidModels, TerminalWizardPrompt, WizardCancelled } from './naru-lib/configure-wizard.mjs';
 import { projectOc2NativeAgents } from './naru-lib/oc2-native-projection.mjs';
+import { manageModels, selections } from './naru-lib/model-updates.mjs';
 
 export async function runNative(argv: string[], sourceRoot: string): Promise<void> {
     let root = defaultNativeConfigRoot(), apply = false, dryRun = false, executable = 'opencode';
@@ -41,8 +42,14 @@ export async function runNative(argv: string[], sourceRoot: string): Promise<voi
             process.stdout.write(models.length ? models.join('\n') + '\n' : 'No native workers selected. Run naru configure or naru models --set REF[,REF].\n');
             return;
         }
+        if (command === 'models' && args[0] !== '--set' && (args.length || dryRun)) {
+            const result = await manageModels(root, executable, catalogueEnv, args.length ? args : ['--refresh'], apply);
+            if (result) process.stdout.write(result + '\n');
+            return;
+        }
         let selected: string[];
-        const existing = await nativeModels(root);
+        const profile = await nativeModelProfile(root);
+        const existing = profile?.models ?? [];
         await verifyNativeHostVersion(executable);
         if (command === 'models' && args.length === 2 && args[0] === '--set') {
             selected = args[1]!.split(',');
@@ -50,15 +57,36 @@ export async function runNative(argv: string[], sourceRoot: string): Promise<voi
             projectOc2NativeAgents(selected);
         } else if (!args.length && process.stdin.isTTY && process.stdout.isTTY) {
             const server = await startHostServer(executable, process.cwd(), catalogueEnv, 'catalogue');
+            let catalogue, integrations: unknown;
             try {
-                const catalogue = await fetchHostCatalogue(server.url, process.cwd(), server.headers);
-                const prompt = new TerminalWizardPrompt();
+                catalogue = await fetchHostCatalogue(server.url, process.cwd(), server.headers);
+                if (command === 'configure') {
+                    try {
+                        const response = await fetch(`${server.url}/api/integration`, { headers: server.headers, redirect: 'error', signal: AbortSignal.timeout(5000) });
+                        const inventory = await boundedResponseJson(response, 'OpenCode connection inventory failed');
+                        if (inventory && typeof inventory === 'object' && 'data' in inventory) integrations = inventory.data;
+                    } catch {
+                        process.stderr.write('Cannot check OpenCode connections. Recommendations unavailable.\n');
+                    }
+                }
+            } finally { server.stop(); }
+            const prompt = new TerminalWizardPrompt();
+            if (command === 'configure') {
+                const draft = await configureWorkers(prompt, catalogue, integrations, existing, apply);
+                if (!draft) { prompt.message('Saved workers unchanged.'); return; }
+                selected = draft;
+            } else {
                 selected = await selectValidModels(prompt, catalogue.models, existing);
                 if (apply && !await prompt.confirm('Save these native worker models?')) throw new WizardCancelled();
-            } finally { server.stop(); }
+            }
         } else throw new Error('Use naru configure in a terminal, or naru models --set REF[,REF] / --list');
         if (!apply) { process.stdout.write(`Native worker pool dry run: ${selected.join(', ')}\nDry run; no files changed. Rerun without --dry-run to apply.${command === 'models' ? ' Availability not checked.' : ''}\n`); return; }
-        process.stdout.write(`Saved native worker configuration: ${(await nativeModels(root, selected, existing, executable)).join(', ')}\n${command === 'models' ? 'Availability not checked. ' : ''}Restart OpenCode to load changes.\n`);
+        const update = command === 'configure' && profile ? {
+            expectedPreferences: profile.preferences,
+            preferences: { ...profile.preferences, modelUpdates: selections(profile).filter(item => selected.includes(item.reference)) },
+        } : undefined;
+        const saved = await nativeModels(root, selected, existing, executable, update);
+        process.stdout.write(`Saved native worker configuration: ${saved.join(', ')}\n${command === 'models' ? 'Availability not checked. ' : ''}Restart OpenCode to load changes.\n`);
     } else throw new Error(`Unknown native command: ${command}`);
 }
 

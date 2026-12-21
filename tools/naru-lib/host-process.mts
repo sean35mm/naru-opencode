@@ -9,8 +9,8 @@ export type HostReadinessMode = 'mcp' | 'auth' | 'catalogue';
 export interface HostReadinessTiming { deadlineMs?: number; requestTimeoutMs?: number; pollIntervalMs?: number; requiredMcpNames?: string[]; readyFiles?: string[] }
 export interface HostCatalogueModel { id: string; providerID: string; name: string; reference: string; capabilities: { tools: boolean; input: string[]; output: string[] }; variantIDs: string[] }
 export type HostCatalogueExclusion = 'provider-disabled' | 'model-disabled' | 'deprecated' | 'tools-unsupported' | 'text-input-unsupported' | 'text-output-unsupported';
-export interface HostCatalogueEntry { id: string; providerID: string; upstreamModelID: string; name: string; reference: string; variantIDs: string[]; capabilities: { tools: boolean; input: string[]; output: string[] }; limit: { context: number; input?: number; output?: number }; releasedAt: number; eligibility: 'eligible' | 'excluded'; reason?: HostCatalogueExclusion }
-export interface HostCatalogue { models: HostCatalogueModel[]; providers: Array<{ id: string; name: string; activation: 'auto' | 'enabled' | 'disabled' }>; entries?: HostCatalogueEntry[]; observedAt: string; metadataFreshness: 'unknown'; accountAccess: 'unknown'; source?: { management: 'host-managed-unverified' | 'naru-snapshot'; digest?: string; completedAt?: string; upstreamFreshness: 'unknown' } }
+export interface HostCatalogueEntry { id: string; providerID: string; upstreamModelID: string; stable: boolean; name: string; reference: string; variantIDs: string[]; capabilities: { tools: boolean; input: string[]; output: string[] }; limit: { context: number; input?: number; output?: number }; releasedAt: number; eligibility: 'eligible' | 'excluded'; reason?: HostCatalogueExclusion }
+export interface HostCatalogue { models: HostCatalogueModel[]; providers: Array<{ id: string; name: string; activation: 'auto' | 'enabled' | 'disabled'; package?: string }>; entries?: HostCatalogueEntry[]; observedAt: string; metadataFreshness: 'unknown'; accountAccess: 'unknown'; source?: { management: 'host-managed-unverified' | 'naru-snapshot'; digest?: string; completedAt?: string; upstreamFreshness: 'unknown' } }
 
 export function nodeSpawner(env: NodeJS.ProcessEnv): Spawn {
     return async (argv, options = {}) => new Promise(resolve => {
@@ -59,7 +59,7 @@ async function responseJson(response: Response, message: string): Promise<unknow
         throw new Error(`${message}: malformed response`);
     }
 }
-async function boundedResponseJson(response: Response, message: string, maxBytes = 1024 * 1024): Promise<unknown> {
+export async function boundedResponseJson(response: Response, message: string, maxBytes = 1024 * 1024): Promise<unknown> {
     if (!response.ok) throw new Error(`${message} (${response.status})`);
     const declared = Number(response.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > maxBytes) { await response.body?.cancel(); throw new Error(`${message}: response exceeded the byte limit`); }
@@ -80,7 +80,9 @@ const providerCatalogueID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const modelCatalogueSegment = /^[a-zA-Z0-9@~][a-zA-Z0-9._:@~-]{0,127}$/;
 export function isSafeCatalogueModelID(value: unknown): value is string {
     if (typeof value !== 'string' || value.length > 512 || value.startsWith('/') || value.endsWith('/')) return false;
-    const segments = value.split('/');
+    // Claude advertises context sizes such as [1m] on the final model segment.
+    if (value.length - value.lastIndexOf('/') - 1 > 128) return false;
+    const segments = value.replace(/\[[1-9]\d{0,3}[km]\]$/, '').split('/');
     return segments.length <= 16 && segments.every(segment => segment !== '.' && segment !== '..' && modelCatalogueSegment.test(segment));
 }
 const variantCatalogueID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -107,6 +109,7 @@ export async function fetchHostCatalogue(url: string, cwd: string, headers: Reco
         if (typeof provider.id !== 'string' || !providerCatalogueID.test(provider.id) || providerIDs.has(provider.id) || !displayText(provider.name, 256)
             || (provider.activation !== 'auto' && provider.activation !== 'enabled' && provider.activation !== 'disabled') || typeof provider.package !== 'string') throw new Error('OpenCode provider catalogue response has an invalid schema');
         providerIDs.add(provider.id); providers.push({ id: provider.id, name: provider.name, activation: provider.activation });
+        Object.defineProperty(providers.at(-1)!, 'package', { value: provider.package, enumerable: false });
     }
     const providerMap = new Map(providers.map(provider => [provider.id, provider]));
     const models: HostCatalogueModel[] = []; const entries: HostCatalogueEntry[] = []; const references = new Set<string>();
@@ -133,7 +136,7 @@ export async function fetchHostCatalogue(url: string, cwd: string, headers: Reco
             : !model.enabled ? 'model-disabled' : model.status === 'deprecated' ? 'deprecated' : !capability.tools ? 'tools-unsupported'
                 : !(capability.input as string[]).includes('text') ? 'text-input-unsupported' : !(capability.output as string[]).includes('text') ? 'text-output-unsupported' : undefined;
         const normalizedLimit = limit as Record<string, unknown>;
-        const entry: HostCatalogueEntry = { id: model.id, providerID: model.providerID, upstreamModelID: model.modelID, name: model.name, reference, variantIDs,
+        const entry: HostCatalogueEntry = { id: model.id, providerID: model.providerID, upstreamModelID: model.modelID, stable: model.status === 'active', name: model.name, reference, variantIDs,
             capabilities: { tools: capability.tools as boolean, input: [...capability.input as string[]], output: [...capability.output as string[]] },
             limit: { context: normalizedLimit.context as number, ...(typeof normalizedLimit.input === 'number' ? { input: normalizedLimit.input } : {}), ...(typeof normalizedLimit.output === 'number' ? { output: normalizedLimit.output } : {}) },
             releasedAt: (model.time as Record<string, unknown>).released as number, eligibility: reason ? 'excluded' : 'eligible', ...(reason ? { reason } : {}) };
@@ -144,6 +147,11 @@ export async function fetchHostCatalogue(url: string, cwd: string, headers: Reco
         }
     }
     return { models, providers, entries, observedAt: new Date().toISOString(), metadataFreshness: 'unknown', accountAccess: 'unknown' };
+}
+
+export async function fetchHostAgents(url: string, cwd: string, headers: Record<string, string>): Promise<unknown> {
+    const response = await fetch(readinessUrl(url, '/api/agent', cwd), { headers, signal: AbortSignal.timeout(5000), redirect: 'error' });
+    return boundedResponseJson(response, 'OpenCode worker inventory failed', 16 * 1024 * 1024);
 }
 
 const authMethodTypes = new Set(['command', 'env', 'key', 'oauth']);
