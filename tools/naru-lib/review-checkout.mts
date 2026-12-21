@@ -34,14 +34,16 @@ export async function loadReviewCheckout(repository: string, headSha: string, sp
             throw new Error('Review checkout revision mismatch');
         const tree = await git(['ls-tree', '-rlz', headSha]);
         const blobs = new Map<string, string>();
+        const modes = new Map<string, string>();
         let bytes = 0;
         for (const row of tree.split('\0')) {
-            const match = /^100(?:644|755) blob ([a-f0-9]{40}) +([0-9]+)\t(.+)$/.exec(row);
+            const match = /^(100(?:644|755)) blob ([a-f0-9]{40}) +([0-9]+)\t(.+)$/.exec(row);
             if (!match) continue; // No symlinks or submodules.
-            const [, oid, size, path] = match;
-            if (!isSafeRelativePath(path) || path.includes('\\') || path.includes('\uFFFD') || path.split('/').some(p => p.startsWith('.'))
-                || /^(?:.*\/)?(?:agents|claude|context)\.md$/i.test(path)
-                || stripSecrets(path) !== path || Number(size) > maxFile) continue;
+            const [, mode, oid, size, path] = match;
+            if (!isSafeRelativePath(path) || path.includes('\\') || path.includes('\uFFFD') || stripSecrets(path) !== path) continue;
+            modes.set(path, mode!);
+            if (path.split('/').some(p => p.startsWith('.')) || /^(?:.*\/)?(?:agents|claude|context)\.md$/i.test(path)
+                || Number(size) > maxFile) continue;
             bytes += Number(size);
             if (bytes > maxTree || blobs.size >= 20000) throw new Error('Review checkout exceeds source limits');
             blobs.set(path, oid!);
@@ -59,7 +61,7 @@ export async function loadReviewCheckout(repository: string, headSha: string, sp
             if (text.includes('\uFFFD') || /-----BEGIN [^\n]*PRIVATE KEY-----/.test(text)) continue;
             files.set(path, stripSecrets(text));
         }
-        return { repository, headSha, files };
+        return { repository, headSha, files, modes };
     } finally {
         await rm(cwd, { recursive: true, force: true });
     }

@@ -142,11 +142,12 @@ function transcript(messages: unknown, agent: string, reference: string, workers
             if (part.type === 'reasoning' || part.type === 'text') continue;
             if (part.type !== 'tool' || stopped) throw new Error('Unexpected OpenCode tool result');
             tools++;
-            // A worker can correct a denied first path. Only successful reads count toward coverage.
-            if (unread.size && part.name === 'read' && part.state?.status === 'error') continue;
+            // Optional source lookups can fail. Only successful reads count toward worker coverage.
+            const read = part.name === 'read' && (workers.length > 0 || agent !== 'naru');
+            if (read && part.state?.status === 'error') continue;
             if (part.state?.status !== 'completed') throw new Error('Unexpected OpenCode tool result');
             const { input, metadata } = part.state;
-            if (part.name === 'read' && (workers.length || agent !== 'naru')) {
+            if (read) {
                 if (typeof input.path === 'string' && /(?:^|\/)review\.txt$/.test(input.path) && !input.path.includes('source/')) {
                     for (const line of partContent(part.state.content)) unread.delete(line);
                 }

@@ -36,10 +36,12 @@ test('checkout pins source, isolates each investigation and removes the workspac
     const git = (...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
     git('init', '-q', '--template=');
     writeFileSync(join(cwd, 'caller.js'), 'first\ncharge(quantity)\nlast\n');
+    writeFileSync(join(cwd, '.hook'), 'hidden source');
     writeFileSync(join(cwd, '.env'), 'charge(hidden)');
     writeFileSync(join(cwd, 'secrets.json'), 'charge(private)');
     symlinkSync('secrets.json', join(cwd, 'link.js'));
     git('add', '.');
+    git('update-index', '--chmod=+x', '.hook');
     git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'fixture');
     const headSha = git('rev-parse', 'HEAD');
     writeFileSync(join(cwd, 'caller.js'), 'not committed');
@@ -54,15 +56,18 @@ test('checkout pins source, isolates each investigation and removes the workspac
     assert.equal(roots.size, 2);
     for (const root of roots) assert.equal(existsSync(root), false);
     assert.deepEqual([...checkout.files], [['caller.js', 'first\ncharge(quantity)\nlast\n']]);
-    const plan = prepareEvaluation({ pairs, cases: [{ ...item, headSha }] }, settings());
+    assert.equal(checkout.modes.get('caller.js'), '100644');
+    const files = [...item.files, { path: '.hook', status: 'added', patch: '+run' }];
+    const plan = prepareEvaluation({ pairs, cases: [{ ...item, headSha, files }] }, settings());
     const input = { ...plan.cases[0]!.input, checkout };
     const routes = plan.pairs[0]!;
     const stale = await assessReview({ ...input, checkout: { ...checkout, headSha: item.headSha } }, routes, 'private', 'tester', async () => assert.fail());
     assert.equal(stale.status, 'held');
-    const response = (obj: unknown) => ({ text: JSON.stringify(obj), sessionId: 'session' });
+    const response = (obj: ReturnType<typeof answer>) => ({ text: JSON.stringify({ ...obj, reviewedPaths: [path, '.hook'] }), sessionId: 'session' });
     const result = await assessReview(input, routes, 'private', 'tester', async (route, prompt, team) => {
         assert.equal(team?.files, checkout.files);
-        assert.doesNotMatch(prompt, /charge\(quantity\)/);
+        assert.match(prompt, /"path":"\.hook"[^}]*"headGitMode":"100755"/);
+        assert.doesNotMatch(prompt, /caller\.js|hidden source|charge\(quantity\)/);
         return { ...response(answer('Quantity ignored')), children: [response(answer('Quantity ignored')), response(answer())] };
     });
     assert.equal(result.status, 'private');
