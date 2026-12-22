@@ -1,14 +1,15 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { readPrivateJson } from './oc2-native-config.mjs';
+import { readPrivateJson, updatePrivateJson } from './oc2-native-config.mjs';
 import { parseReviewRoute, validRepository } from './review-inference.mjs';
 import { assertPlainObject, isSafeOwner, validateAllowedKeys } from './validate.mjs';
 
 export const reviewHome = join(homedir(), '.naru');
+const settingsPath = join(reviewHome, 'reviews.json');
 
 export async function reviewSettings() {
-    const settings = await readPrivateJson(join(reviewHome, 'reviews.json'));
+    const settings = await readPrivateJson(settingsPath);
     if (!settings) return null;
     assertPlainObject(settings, 'review settings');
     validateAllowedKeys(settings, ['account', 'repositories', 'routes']);
@@ -19,6 +20,14 @@ export async function reviewSettings() {
     const reviewers = routes.map(parseReviewRoute);
     if (new Set(reviewers.map(route => route.model)).size !== reviewers.length) throw new Error('Duplicate review model');
     return { account, repositories: repositories.map(name => name.toLowerCase()), reviewers };
+}
+
+export async function replaceReviewModels(replace: (models: string[]) => string[]) {
+    await updatePrivateJson(settingsPath, raw => {
+        const settings = raw as { routes: Array<{ model: string }> };
+        const models = replace(settings.routes.map(route => route.model));
+        return { ...settings, routes: settings.routes.map((route, i) => ({ ...route, model: models[i] })) };
+    });
 }
 
 export async function checkConsent(settings: NonNullable<Awaited<ReturnType<typeof reviewSettings>>>) {

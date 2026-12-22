@@ -5,7 +5,7 @@ import { defaultNativeConfigRoot, installNative, nativeModelProfile, nativeModel
 import { fetchHostCatalogue, fetchHostIntegrations, startHostServer } from './naru-lib/host-process.mjs';
 import { configureWorkers, selectValidModels, TerminalWizardPrompt, WizardCancelled } from './naru-lib/configure-wizard.mjs';
 import { projectOc2NativeAgents } from './naru-lib/oc2-native-projection.mjs';
-import { manageModels, selections } from './naru-lib/model-updates.mjs';
+import { chooseUpdates, manageModels } from './naru-lib/model-updates.mjs';
 
 export async function runNative(argv: string[], sourceRoot: string): Promise<void> {
     let root = defaultNativeConfigRoot(), apply = false, dryRun = false, executable = 'opencode';
@@ -50,6 +50,7 @@ export async function runNative(argv: string[], sourceRoot: string): Promise<voi
         let selected: string[];
         const profile = await nativeModelProfile(root);
         const existing = profile?.models ?? [];
+        let preferences = profile?.preferences;
         await verifyNativeHostVersion(executable);
         if (command === 'models' && args.length === 2 && args[0] === '--set') {
             selected = args[1]!.split(',');
@@ -71,18 +72,16 @@ export async function runNative(argv: string[], sourceRoot: string): Promise<voi
             const prompt = new TerminalWizardPrompt();
             if (command === 'configure') {
                 const draft = await configureWorkers(prompt, catalogue, integrations, existing, apply);
-                if (!draft) { prompt.message('Saved workers unchanged.'); return; }
-                selected = draft;
+                selected = draft ?? existing;
+                if (preferences) preferences = await chooseUpdates(prompt, preferences, selected);
+                if (!draft && preferences === profile?.preferences) { prompt.message('Saved workers unchanged.'); return; }
             } else {
                 selected = await selectValidModels(prompt, catalogue.models, existing);
                 if (apply && !await prompt.confirm('Save these native worker models?')) throw new WizardCancelled();
             }
         } else throw new Error('Use naru configure in a terminal, or naru models --set REF[,REF] / --list');
         if (!apply) { process.stdout.write(`Native worker pool dry run: ${selected.join(', ')}\nDry run; no files changed. Rerun without --dry-run to apply.${command === 'models' ? ' Availability not checked.' : ''}\n`); return; }
-        const update = command === 'configure' && profile ? {
-            expectedPreferences: profile.preferences,
-            preferences: { ...profile.preferences, modelUpdates: selections(profile).filter(item => selected.includes(item.reference)) },
-        } : undefined;
+        const update = command === 'configure' && profile && preferences ? { expectedPreferences: profile.preferences, preferences } : undefined;
         const saved = await nativeModels(root, selected, existing, executable, update);
         process.stdout.write(`Saved native worker configuration: ${saved.join(', ')}\n${command === 'models' ? 'Availability not checked. ' : ''}Restart OpenCode to load changes.\n`);
     } else throw new Error(`Unknown native command: ${command}`);

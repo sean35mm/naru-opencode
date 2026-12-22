@@ -28,11 +28,12 @@ Naru — thin hard walls, free interior.
 Usage: naru <command> [options]
 
   install [opts]     Install Naru into OpenCode
-  start              Refresh tracked workers and open OpenCode with your default agent
+  start              Check for model updates and open OpenCode with your default agent
   configure          Choose recommended workers or customize your pool
   models --list|--set REF[,REF]  Inspect or change native worker pool
-  models --track|--pin REF[,REF]  Follow qualified family updates or pin selections
-  models --status|--preview|--refresh|--rollback  Manage tracked upgrades
+  models --track PROVIDER[,PROVIDER]  Switch to new versions automatically
+  models --pin PROVIDER|REF[,...]  Keep the current versions
+  models --status|--preview|--refresh|--rollback  Manage automatic updates
   activity           Inspect OpenCode worker assignments and outcomes
   providers          Check subscription routes without running inference
   reviews --pr OWNER/REPO#N  Review one PR privately by default
@@ -110,7 +111,8 @@ case "$command" in
     [ "$#" -eq 0 ] || { echo 'Usage: naru start' >&2; exit 2; }
     need node
     need opencode
-    node "$NATIVE" models --auto
+    # A failed update check must never keep someone from opening OpenCode.
+    node "$NATIVE" models --auto || echo 'naru: could not check for model updates; keeping your current models' >&2
     exec opencode
     ;;
   activity|reviews|providers|evaluate)

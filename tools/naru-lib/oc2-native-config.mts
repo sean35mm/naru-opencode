@@ -88,6 +88,11 @@ export async function readPrivateJson(path: string): Promise<unknown> {
     const file = await snapshot(path);
     return file.exists ? parseJson(file.bytes!, basename(path)) : null;
 }
+export async function updatePrivateJson(path: string, update: (value: unknown) => unknown): Promise<void> {
+    const file = await snapshot(path);
+    if (!file.exists) throw new Error(`${basename(path)} is missing`);
+    await writeAtomic(path, Buffer.from(JSON.stringify(update(parseJson(file.bytes!, basename(path))), null, 2) + '\n'), file);
+}
 function same(left: Snapshot, right: Snapshot): boolean {
     return left.exists === right.exists && (!left.exists || left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs && left.bytes!.equals(right.bytes!));
 }

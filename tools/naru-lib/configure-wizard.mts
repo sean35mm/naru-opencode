@@ -12,11 +12,11 @@ export interface WizardPrompt {
 export class WizardCancelled extends Error { constructor(readonly authenticationMayHaveChanged = false) { super('Naru setup cancelled'); } }
 const maximumWorkerReferences = 32;
 const families = [
-    /^openai\/gpt-\d+\.\d+-(?:astra|sol)$/,
-    /^claude-agent\/(?:claude-)?(?:opus|sonnet|haiku)(?:-\d+[.-]\d+)?$/,
-    /^(?:xai|opencode-go)\/grok-\d+\.\d+$/,
-    /^opencode-go\/deepseek-v\d+\.\d+-flash$/,
-    /^opencode-go\/glm-\d+\.\d+-flash$/,
+    /^openai\/gpt-\d+(?:\.\d+)?-(?:astra|sol)$/,
+    /^claude-agent\/(?:claude-)?(?:opus|sonnet|haiku)(?:-\d+(?:[.-]\d+)?)?$/,
+    /^(?:xai|opencode-go)\/grok-\d+(?:\.\d+)?$/,
+    /^opencode-go\/deepseek-v\d+(?:\.\d+)?-flash$/,
+    /^opencode-go\/glm-\d+(?:\.\d+)?-flash$/,
 ];
 
 function recommendedAdditions(catalogue: HostCatalogue, integrations: unknown, existing: string[]) {

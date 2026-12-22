@@ -121,6 +121,4 @@ test('OpenCode owns inference: verify effort before evidence and after completio
     });
     fault = 'mixed';
     await withReviewHost(async models => assert.deepEqual([...models], [gpt.model]));
-    await assert.rejects(withReviewHost(async () => assert.fail('wrong package reached benchmark'),
-        { executable: 'opencode', provider: 'openai', package: 'unexpected' }), /provider package/);
 });

@@ -1,102 +1,75 @@
 ---
-title: Automatic worker model updates
-description: Track qualified stable releases, preview worker changes and roll back an upgrade.
+title: Automatic model updates
+description: Let Naru switch to new versions of the models you use, and undo a switch.
 ---
 
-Workers stay pinned until you opt them in. Naru upgrades only within the same provider, family and effort. It never changes the coordinator. A successor needs subscription approval and either your exact benchmark attestation or a passing automatic comparison.
+Naru keeps your chosen models until you change them. If you turn on automatic updates for a provider, `naru start` looks for newer versions of the same models, checks that your account can use them and switches before opening OpenCode. This applies in every project.
 
-| Provider | Supported versioned IDs (examples) |
-| --- | --- |
-| `openai` | `gpt-6.2-astra` (medium or high), `gpt-6.2-sol` |
-| `xai` | `grok-4.7` |
-| `opencode-go` | `grok-4.7`, `deepseek-v4.1-flash`, `glm-5.3-flash` |
-| `claude-agent` | Versioned `opus`, `sonnet`, `haiku` or `fable` only if the host exposes exact upstream IDs, for example `opus-5.5` or `claude-sonnet-5-5` |
+## Turn it on
 
-Use an explicit catalogue effort (`low`, `medium`, `high`, `xhigh` or `max`, subject to Astra's restriction). Grok on xAI and Go are separate routes. Naru preserves the Claude ID format and never guesses a version for an alias such as `claude-agent/opus#high`. The provider can still change what an alias serves. Fast models and unversioned IDs cannot opt in.
-
-## Track existing workers
-
-Close existing OpenCode sessions first. Run these commands from the trusted project directory where you will launch Naru. Substitute exact references from your own list.
+Run `naru configure` and answer the question for each provider, or use the provider names directly:
 
 ```sh
-naru models --list
-naru models --track 'openai/gpt-6.2-astra#medium,openai/gpt-6.2-astra#high'
+naru models --track openai,xai,opencode-go
 naru models --status
 ```
 
-Tracking records a preference. It does not approve billing. **Before the next launch, qualify the current routes and any successors** as described below. If you cannot establish subscription-only use, leave tracking off.
+**Turning on a provider lets Naru send it one short message for each new model.** Check that your plan covers new models and that paid overage is off. Naru cannot see your billing settings or remaining usage.
 
-## Qualify the actual route outside the catalogue
+Open Naru with `naru start`. Running `opencode` directly skips the check.
 
-Only a trusted operator or local policy tool should supply `naru-subscription-routes.json` beside the native `opencode.json` (normally `~/.config/opencode/`, or the root selected with `--dir`). Use an owner-only regular file, mode `0600`, outside the project. Do not accept a file from a repository, worker or model. Naru keeps this operator-owned file on uninstall.
+## What gets updated
 
-Confirm that the **actual account, credentials, provider package, endpoint and project configuration** enforce subscription-only requests, including retries and auxiliary calls, even after a limit is reached. Disable pay-as-you-go fallback and extra usage. Confirm the same approved data handling policy applies to every listed reference. A catalogue entry, login, zero displayed price or successful request cannot establish these facts. Never put credentials in this file.
+Naru changes only the version. The provider, model type and effort stay the same, so `gpt-6.3-astra#high` can become `gpt-7-astra#high`, but `glm-5.3-flash` never becomes `glm-5.4`.
 
-Example format only. The example is expired and uses a placeholder package. Use the actual package identifier from the verified provider, the absolute directory from `pwd -P`, a short UTC expiry and only exact qualified references.
+| Provider | Models |
+| --- | --- |
+| `openai` | Versioned GPT models, such as Astra, Sol and Luna, including Fast versions |
+| `xai` | Grok |
+| `opencode-go` | Grok, DeepSeek, GLM, Kimi, Qwen and MiniMax |
+| `claude-agent` | Numbered Opus, Sonnet and Haiku models, such as `claude-opus-5-5` |
 
-```json
-{
-  "schemaVersion": 1,
-  "directory": "/absolute/path/to/project",
-  "providerPackages": {
-    "openai": "verified-openai-package",
-    "opencode-go": "verified-go-package"
-  },
-  "expiresAt": "2025-01-01T00:00:00Z",
-  "billing": "subscription-only",
-  "meteredFallback": false,
-  "retries": "subscription-only",
-  "auxiliary": "subscription-only",
-  "dataPolicy": "same-approved-policy",
-  "references": [
-    "openai/gpt-6.2-astra#medium",
-    "openai/gpt-6.2-astra#high",
-    "openai/gpt-6.3-astra#medium",
-    "openai/gpt-6.3-astra#high",
-    "opencode-go/grok-4.7#high",
-    "opencode-go/grok-4.8#high"
-  ],
-  "privateBenchmarkPassed": [
-    "openai/gpt-6.3-astra#medium",
-    "opencode-go/grok-4.8#high"
-  ]
-}
-```
+Plain Claude names such as `claude-agent/opus` have no version for Naru to change. Claude Code decides which version they use, so keep it up to date. Naru does not update Fable because some plans bill it as extra usage.
 
-List the verified package for each managed provider. Existing OpenAI-only files can keep `providerPackage` instead of `providerPackages`. If the provider guarantees subscription-only access and the same data policy for every stable minor release, `references` also accepts Astra scopes such as `openai/gpt-6.*-astra#medium`. This covers billing for that major series and effort only.
+The same update applies to the models in `~/.naru/reviews.json`, which `naru reviews` uses. Your approved repositories and other review settings stay the same. An alternate installation selected with `--dir` never changes that file.
 
-After a private, blind comparison against your current workers, add only exact routes that passed your criteria for bug detection and false positives to `privateBenchmarkPassed`. Never use a wildcard here. In the example, Astra high stays on 6.2 even though billing permits 6.3. Naru sends no benchmark prompts by default. Current workers need subscription approval even when pinned after rollback.
+Naru does not add new model lines or change the main agent's model. Choose that one in OpenCode.
 
-For ongoing consent, **replace** `expiresAt` with `"durable": true`. Supply exactly one of these. Durable consent lasts until you revoke it and does not enable inference by itself.
+## When Naru does not switch
 
-This file is an explicit attestation. Naru checks the directory, package, consent and references but cannot independently inspect your account or enforce provider billing. Remove it before changing accounts, credentials or routing, then qualify again. An unqualified **current** managed route blocks launch. The check covers managed references only. Check the coordinator and manually selected workers separately. Running OpenCode directly bypasses Naru's preflight.
+Naru ignores beta and retired models, and any version released before the one you use. It also keeps your current model when:
 
-## Opt in to automatic comparisons
+- **OpenCode doesn't list the new model yet.** OpenCode refreshes its list in the background, so a new release can take one more start to appear. If it still doesn't, update OpenCode.
+- **The new model lacks your effort level.** Naru tells you which one it skipped.
+- **The access check fails.** Naru reports the reason and waits a day before `naru start` tries again. Run `naru models --refresh` to retry now.
+- **The provider uses an API key.** OpenAI and xAI must be connected by subscription login. OpenCode Go uses its own key.
 
-Add `"automaticBenchmarkProviders": ["openai"]` to the same file to allow OpenAI comparisons and automatic rollback. List each provider separately. A connected account or package entry alone grants no permission. Both versions must match `references`. Confirm the subscription and data policy also hold in a clean OpenCode session without project or personal configuration. Remove the provider from this list to stop automatic comparisons and rollback. Manual attestations still apply.
+A failed update check never stops OpenCode from opening.
 
-On `naru start` or `naru models --refresh`, Naru considers the newest approved stable successor per tracked worker. Exact manual passes skip inference. **One fresh comparison per invocation uses up to eight prompts** against your subscription. Other uncached comparisons wait until another refresh. Each version sees the same four synthetic patches in separate tool-disabled sessions, without labels, repository contents or the other model's answers. The successor must catch both regressions and introduce no new false positives. It can repeat at most one false positive from the incumbent. This small check cannot establish performance on your code.
+The access check confirms only that the model answers. It does not compare quality, so undo the switch if a new version works worse for you.
 
-Naru saves private `naru-benchmark-<digest>.json` files beside the policy, keyed by project directory, package, exact model pair and fixture suite. They contain errors by fixture path or an incomplete status, never model answers. Concurrent launches share the claim. A rejection, interruption, rate limit or invalid response keeps the incumbent and prevents an automatic retry of that pair. To retry, stop all refreshes, correct the cause and delete only the matching record. This can consume another eight prompts. Clear affected records when changing accounts.
+## When a Go model uses your allowance faster
 
-If an upgraded worker loses catalogue eligibility, Naru restores and pins its previous version only when the provider opted in, both routes remain approved and the previous version is still eligible. Otherwise it pauses. A failed catalogue request never triggers a downgrade.
+OpenCode Go models share one allowance, and a new version can use it much faster. For example, GLM 5.4 uses the Go plan's allowance about 13 times faster than GLM 5.3 at the same token prices.
 
-## Preview, refresh and undo
+Before switching a Go model, Naru compares both versions in OpenCode's public model list. **If the new one could use your allowance at least 1.5 times faster, `naru start` keeps your current model and tells you.** It does the same when it cannot compare them. Run `naru models --refresh` to switch anyway. That command switches every available update and prints the same warning first.
+
+Naru cannot see your plan or how you use the model, so the warning shows the worst case across the Go plans. To stop the reminder, keep the model with `naru models --pin`, which also stops later updates to it.
+
+## Preview, undo or stop
 
 ```sh
-naru models --preview
-naru start
+naru models --preview              # show available updates without sending anything
+naru models --refresh              # check and switch now
+naru models --rollback             # return to the previous versions and keep them
+naru models --pin xai              # stop updating a provider
+naru models --pin 'xai/grok-4.7#high'   # keep one model at this version
 ```
 
-Preview shows proposed replacements and pending comparisons without saving or sending prompts. `naru start` runs the preflight before a new session. `naru models --refresh` applies the same update without launching the interactive session. Naru requires an active, enabled catalogue entry with matching upstream ID, tools and text input/output. It preserves pool order and refuses duplicate workers. Discovery uses local OpenCode metadata endpoints without sending inference requests.
+Restart open OpenCode sessions after a switch or rollback. To resume updates after a rollback, run `naru models --track` with the provider again. This also clears the pins for that provider.
 
-Naru checks the coordinator and exact worker inventory in a fresh private OpenCode host. It never reloads a running session. Restart existing clients after a change. If discovery fails or is rate limited, the preflight stops without retrying. If registration fails after an upgrade, Naru attempts to restore the previous selections without overwriting concurrent edits. Resolve the cause and rerun the preflight before dispatch.
+Replacing the pool with `naru models --set` keeps your update choices.
 
-```sh
-naru models --rollback --dry-run
-naru models --rollback
-# Or keep a current worker at its exact version:
-naru models --pin 'openai/gpt-6.3-astra#high'
-```
+## Coming from Naru 2.0.0
 
-Rollback restores and pins each upgraded worker at its own previous version, without needing the catalogue. Pinning clears that worker's rollback target. Both keep subscription checks enabled on subsequent launches. Use `--track` again to resume upgrades. `naru configure` preserves tracking for workers you keep. Replacing the pool with `naru models --set` resets tracking, rollback and managed-route checks for the whole pool.
+Tracking for individual models no longer applies, and `naru start` tells you if you had it set up. Turn on the provider instead. Naru no longer reads `naru-subscription-routes.json` or `naru-benchmark-*.json` in your OpenCode configuration folder, so you can delete them.

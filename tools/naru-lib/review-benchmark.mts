@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { assessReview, benchmarkPass } from './automatic-review.mjs';
+import { assessReview } from './automatic-review.mjs';
 import type { ReviewInference, ReviewRoute } from './review-inference.mjs';
 import { isApprovalBlocker, type ReviewPayloadV5 } from './review.mjs';
 
@@ -90,27 +90,6 @@ function score(total: ReturnType<typeof totals>, regression: boolean, verdict: V
     else if (!regression && verdict === 'blocking') total.falsePositives++;
     total.elapsedMs += elapsedMs ?? 0;
     return { verdict, elapsedMs };
-}
-
-export const individualSuite = createHash('sha256').update(JSON.stringify(cases)).digest('hex');
-
-// Same-family releases are competitors, never independent reviewers or challengers.
-export async function scoreIndividual(route: ReviewRoute, infer: ReviewInference) {
-    const errors: string[] = [];
-    for (const item of cases) {
-        const verdict = reviewerVerdict(await benchmarkPass(fixture(item), route, infer));
-        if (verdict === 'held') throw new Error('Inconclusive benchmark pass');
-        if ((verdict === 'blocking') !== (item.kind === 'regression')) errors.push(item.path);
-    }
-    return errors;
-}
-
-export function qualifiesUpgrade(incumbent: unknown, candidate: unknown) {
-    const valid = (errors: unknown): errors is string[] => Array.isArray(errors) && new Set(errors).size === errors.length
-        && errors.every(path => cases.some(item => item.path === path));
-    if (!valid(incumbent) || !valid(candidate)) throw new Error('Invalid benchmark scores');
-    return candidate.length <= 1 && candidate.every(path => incumbent.includes(path)
-        && cases.some(item => item.path === path && item.kind !== 'regression'));
 }
 
 export async function runBenchmark(routes: ReviewRoute[], infer: ReviewInference) {

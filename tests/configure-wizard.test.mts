@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { configureWorkers, renderPromptValue, selectValidModels, TerminalWizardPrompt, WizardCancelled, type WizardPrompt } from '../tools/naru-lib/configure-wizard.mjs';
+import { manageModels } from '../tools/naru-lib/model-updates.mjs';
 import { installNative, nativeModels } from '../tools/naru-lib/native-install.mjs';
 import type { HostCatalogue } from '../tools/naru-lib/host-process.mjs';
 
@@ -170,11 +171,14 @@ console.log('NARU_RESULT:'+JSON.stringify({raw:process.stdin.isRaw}));`;
     const cancel = await runPtyHarness(source, ['\r', '\r'], 'Global worker pool');
     assert.match(cancel.output, /Proposed global workers:\s+openai\/gpt-6.3-astra#high/);
     assert.deepEqual(await nativeModels(root), []);
-    const save = await runPtyHarness(source, ['\r', '\u001b[A', '\r'], 'Global worker pool');
+    const save = await runPtyHarness(source, ['\r', '\u001b[A', '\r', '\u001b[B', '\r'], 'Global worker pool');
     assert.equal(save.result.raw, false);
     assert.deepEqual(await nativeModels(root), ['openai/gpt-6.3-astra#high']);
-    const keep = await runPtyHarness(source, ['\r'], 'Global worker pool');
+    const status = () => manageModels(root, executable, process.env, ['--status'], true);
+    assert.equal(await status(), 'openai/gpt-6.3-astra#high: updates automatically');
+    const keep = await runPtyHarness(source, ['\r', '\r'], 'Global worker pool');
     assert.match(keep.output, /Saved workers unchanged/);
+    assert.equal(await status(), 'openai/gpt-6.3-astra#high: updates automatically');
     assert.equal(await readFile(log, 'utf8'), 'POST /api/plugin/await-activation\nGET /api/provider\nGET /api/model\nGET /api/integration\n'.repeat(3));
 });
 
