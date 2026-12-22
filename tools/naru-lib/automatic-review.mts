@@ -56,12 +56,6 @@ function parseAssessment(text: string, input: Evidence) {
     return checked;
 }
 
-export async function benchmarkPass(input: Evidence, route: ReviewRoute, infer: ReviewInference) {
-    const { text, observedModel } = await infer(route, reviewPrompt(input));
-    if (observedModel !== route.model) throw new Error('Unverified benchmark model');
-    return parseAssessment(text, input);
-}
-
 export async function assessReview(input: Evidence, routes: ReviewRoute[], publication: Publication, account: string,
     infer: ReviewInference, progress?: (message: string) => void) {
     const self = input.author.toLowerCase() === account.toLowerCase();

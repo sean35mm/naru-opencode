@@ -99,7 +99,7 @@ naru models --set 'openai/gpt-6.3-astra#high,claude-agent/opus#high'
 
 Restart OpenCode after a change. Naru does not check your plan or remaining usage, so confirm with your provider that a model is covered by your subscription and that paid overage is off.
 
-Models stay fixed until you change them. To move to new releases of the same model automatically, [set up model tracking](https://sean35mm.github.io/naru-opencode/model-updates/). `naru start` then checks for approved updates each time you launch.
+Models stay fixed until you change them. `naru configure` can also turn on automatic updates for each provider. `naru start` then switches to new versions of the same models, for workers and command-line reviews, after sending one short message to check that your account has access. Undo a switch with `naru models --rollback`. [More about automatic updates](https://sean35mm.github.io/naru-opencode/model-updates/).
 
 ## Update, check or remove Naru
 

@@ -83,12 +83,8 @@ async function request(host: Host, path: string, method = 'GET', body?: object, 
     return result.data;
 }
 
-interface UpgradeHost { executable: string; provider: string; package: string }
-
-async function availableModels(host: Host, cwd: string, upgrade?: UpgradeHost) {
+async function availableModels(host: Host, cwd: string) {
     const catalogue = await fetchHostCatalogue(host.url, cwd, host.headers);
-    if (upgrade && catalogue.providers.find(p => p.id === upgrade.provider)?.package !== upgrade.package)
-        throw new Error('OpenCode benchmark provider package differs from the approved route');
     const integrations = await fetchHostIntegrations(host.url, cwd, host.headers);
     const providers = new Set<string>();
     for (const { id, connections } of integrations) {
@@ -103,7 +99,6 @@ async function availableModels(host: Host, cwd: string, upgrade?: UpgradeHost) {
     const models = new Set<string>();
     for (const entry of catalogue.entries ?? []) {
         if (entry.eligibility !== 'eligible' || !providers.has(entry.providerID) || !familyOf(entry.providerID, entry.id)) continue;
-        if (upgrade && (entry.providerID !== upgrade.provider || !entry.stable || entry.upstreamModelID !== entry.id)) continue;
         for (const variant of entry.variantIDs) models.add(`${entry.reference}#${variant}`);
     }
     return models;
@@ -216,7 +211,7 @@ async function infer(host: Host, route: ReviewRoute, prompt: string, workers: Na
     } finally { await request(host, path, 'DELETE'); }
 }
 
-async function isolatedHost<T>(run: (models: Set<string>, host: Host, workers: NativeProjection['workers']) => Promise<T>, upgrade?: UpgradeHost,
+async function isolatedHost<T>(run: (models: Set<string>, host: Host, workers: NativeProjection['workers']) => Promise<T>, executable: string,
     team?: Team, prompt?: string) {
     const root = await mkdtemp(join(tmpdir(), 'naru-review-'));
     const cwd = join(root, 'work'), config = join(root, 'config');
@@ -256,9 +251,9 @@ After both results arrive, resolve their claims against the evidence. Preserve t
         // Keep OpenCode's account store, but never load checkout instructions, personal plugins or GitHub credentials from the shell.
         // Claude Code uses USER to find the signed-in account in macOS Keychain.
         const { HOME, USER, PATH, XDG_DATA_HOME, XDG_STATE_HOME, OPENCODE_DB, OPENCODE_API_KEY, CLAUDE_CONFIG_DIR } = process.env;
-        host = await startHostServer(upgrade?.executable ?? 'opencode', cwd, { HOME, USER, PATH, XDG_DATA_HOME, XDG_STATE_HOME, OPENCODE_DB, OPENCODE_API_KEY,
+        host = await startHostServer(executable, cwd, { HOME, USER, PATH, XDG_DATA_HOME, XDG_STATE_HOME, OPENCODE_DB, OPENCODE_API_KEY,
             CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: config, OPENCODE_DISABLE_PROJECT_CONFIG: 'true', OPENCODE_DISABLE_AUTOUPDATE: 'true' }, 'catalogue');
-        const models = await availableModels(host, cwd, upgrade);
+        const models = await availableModels(host, cwd);
         if (team) checkInventory(await fetchHostAgents(host.url, cwd, host.headers), agents);
         return await run(models, host, workers);
     } finally {
@@ -267,7 +262,7 @@ After both results arrive, resolve their claims against the evidence. Preserve t
     }
 }
 
-export async function withReviewHost<T>(run: (models: Set<string>, inferReview: ReviewInference) => Promise<T>, upgrade?: UpgradeHost) {
+export async function withReviewHost<T>(run: (models: Set<string>, inferReview: ReviewInference) => Promise<T>, executable = 'opencode') {
     return isolatedHost((models, host) => run(models, async (route, prompt, team) => {
         const execute = async (available: Set<string>, server: Host, workers: NativeProjection['workers']) => {
             for (const selected of [route, ...team?.reviewers ?? []]) {
@@ -276,6 +271,6 @@ export async function withReviewHost<T>(run: (models: Set<string>, inferReview: 
             }
             return infer(server, route, prompt, workers);
         };
-        return team ? isolatedHost(execute, upgrade, team, prompt) : execute(models, host, []);
-    }), upgrade);
+        return team ? isolatedHost(execute, executable, team, prompt) : execute(models, host, []);
+    }), executable);
 }
