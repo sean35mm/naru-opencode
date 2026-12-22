@@ -2,6 +2,13 @@
 
 All notable user-visible changes are recorded here. The canonical semantic product version is the contents of [`VERSION`](VERSION).
 
+## [2.1.0](https://github.com/sean35mm/naru-opencode/compare/v2.0.0...v2.1.0) (2026-12-22)
+
+
+### Features
+
+* update models automatically from one setting per provider ([#24](https://github.com/sean35mm/naru-opencode/issues/24)) ([ed5680c](https://github.com/sean35mm/naru-opencode/commit/ed5680cfb094ab6cfbe09129e41f7b9b0cf9db45))
+
 ## [2.0.0](https://github.com/sean35mm/naru-opencode/compare/v0.13.2...v2.0.0) (2026-12-21)
 
 
