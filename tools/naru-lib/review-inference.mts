@@ -98,7 +98,7 @@ async function availableModels(host: Host, cwd: string) {
     }
     const models = new Set<string>();
     for (const entry of catalogue.entries ?? []) {
-        if (entry.eligibility !== 'eligible' || !providers.has(entry.providerID) || !familyOf(entry.providerID, entry.id)) continue;
+        if (entry.eligibility !== 'eligible' || !providers.has(entry.providerID)) continue;
         for (const variant of entry.variantIDs) models.add(`${entry.reference}#${variant}`);
     }
     return models;
@@ -263,7 +263,12 @@ After both results arrive, resolve their claims against the evidence. Preserve t
 }
 
 export async function withReviewHost<T>(run: (models: Set<string>, inferReview: ReviewInference) => Promise<T>, executable = 'opencode') {
-    return isolatedHost((models, host) => run(models, async (route, prompt, team) => {
+    // Offer only models that can review. Access checks also reach connected models outside the review families.
+    const canReview = (reference: string) => {
+        const { providerID, model } = parseCatalogueReference(reference);
+        return familyOf(providerID, model) !== undefined;
+    };
+    return isolatedHost((models, host) => run(new Set([...models].filter(canReview)), async (route, prompt, team) => {
         const execute = async (available: Set<string>, server: Host, workers: NativeProjection['workers']) => {
             for (const selected of [route, ...team?.reviewers ?? []]) {
                 const reason = blockedReason(selected, available);

@@ -66,6 +66,15 @@ const decoys = [
     model('openai/gpt-8-astra', 40, { status: 'beta' }), model('openai/gpt-9-astra', 40, { modelID: 'alias' }), model('openai/gpt-9-astra-healthcare', 40),
     model('opencode-go/glm-5.4', 40), ...Array.from({ length: 2000 }, (_, i) => model(`openai/other-${i}`, 1)),
 ];
+// OpenCode Go's public model list: monthly usage per plan, then input, cached input and output prices.
+const goModels = Object.entries({
+    'deepseek-v4.1-flash': [100, 200, 105, 0.15, 0.003, 0.6], 'deepseek-v5-flash': [100, 200, 105, 0.15, 0.003, 0.6],
+    'qwen3.8-max': [15, 60, 20, 2, 0.25, 6], 'qwen4-max': [15, 60, 20, 1.5, 0.075, 4.5],
+    'minimax-m3': [60, 180, 65, 0.3, 0.06, 1.2], 'minimax-m4': [15, 60, 20, 0.8, 0.05, 3.1], 'kimi-k3.1-pro': [60, 120, 65, 2, 0.2, 10],
+}).map(([id, [go, plus, teams, input, read, output]]) => ({ id, go: { monthly_usage: { go, 'go-plus': plus, 'go-teams': teams } },
+    cost: { text: { input: { price: input, cache: { read } }, output: { price: output } } } }));
+const fakeGoList = `const real = fetch; globalThis.fetch = (url, init) => String(url).startsWith('https://opencode.ai/')
+    ? Promise.resolve(Response.json({ data: ${JSON.stringify(goModels)} })) : real(url, init);`;
 const fillers = Array.from({ length: 13 }, (_, i) => `fixture/model-${i}`);
 const pool = ['openai/gpt-6.3-astra#medium', 'openai/gpt-6.3-astra#high', 'openai/gpt-6-luna-fast#medium', 'xai/grok-4.7#medium', 'xai/grok-4.7#high',
     'opencode-go/deepseek-v4.1-flash#high', 'opencode-go/glm-5.3-flash#high', 'claude-agent/opus#high', 'claude-agent/opus#medium', ...fillers];
@@ -79,7 +88,8 @@ test('automatic updates switch workers and reviews together and never block star
     const project = join(home, 'project');
     for (const path of ['bin', '.naru', 'project']) await mkdir(join(home, path));
     await writeFile(host, fakeHost, { mode: 0o700 });
-    const env = { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` };
+    const env = { HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`,
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(fakeGoList)}` };
     const cli = async (...args: string[]) => (await run(process.execPath, [join(source, 'tools/naru-native.mjs'), 'models', '--opencode', host, ...args], { cwd: project, env })).stdout;
     const lines = async (file: string) => (await readFile(join(home, file), 'utf8').catch(() => '')).split('\n').filter(Boolean);
     const fail = (mode: string) => mode ? writeFile(join(home, 'failure'), mode) : rm(join(home, 'failure'));
@@ -172,6 +182,19 @@ test('automatic updates switch workers and reviews together and never block star
     await cli('--auto');
     assert.deepEqual(await nativeModels(root), older);
     await cli('--track', 'openai');
+
+    // Startup keeps a Go model when the new version drains the shared allowance faster or cannot be compared.
+    const go = ['kimi-k3.1-pro#high', 'qwen3.8-max#high', 'minimax-m3#high', 'minimax-m3#low'].map(id => `opencode-go/${id}`);
+    const newer = ['kimi-k4-pro', 'qwen4-max', 'minimax-m4'].map(id => model(`opencode-go/${id}`, 30));
+    await catalogue([...go.slice(0, 3).map(ref => model(ref.split('#')[0]!, 10)), model('opencode-go/kimi-k5-flash', 40), ...newer]);
+    await cli('--set', go.join(','));
+    const asked = (await lines('prompts')).length, kept = await cli('--auto');
+    assert.match(kept, /Kept opencode-go\/minimax-m3: opencode-go\/minimax-m4 can use your OpenCode Go allowance up to about 11 times faster/);
+    assert.match(kept, /Kept opencode-go\/kimi-k3\.1-pro: Naru could not check how fast opencode-go\/kimi-k4-pro/);
+    assert.deepEqual(await nativeModels(root), [go[0], 'opencode-go/qwen4-max#high', go[2], go[3]]);
+    assert.deepEqual((await lines('prompts')).slice(asked), ['qwen4-max']);
+    await cli('--refresh');
+    assert.deepEqual(await nativeModels(root), ['kimi-k4-pro#high', 'qwen4-max#high', 'minimax-m4#high', 'minimax-m4#low'].map(id => `opencode-go/${id}`));
 
     // A retired version still moves to its successor.
     await cli('--set', both[0]!);

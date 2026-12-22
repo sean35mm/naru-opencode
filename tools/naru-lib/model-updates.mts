@@ -1,7 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { WizardPrompt } from './configure-wizard.mjs';
-import { fetchHostAgents, fetchHostCatalogue, startHostServer, type HostCatalogue } from './host-process.mjs';
+import { boundedResponseJson, fetchHostAgents, fetchHostCatalogue, startHostServer, type HostCatalogue } from './host-process.mjs';
 import { defaultNativeConfigRoot, nativeModelProfile, nativeModels, verifyNativeHostVersion } from './native-install.mjs';
 import { checkInventory, projectOc2NativeAgents } from './oc2-native-projection.mjs';
 import { withReviewHost } from './review-inference.mjs';
@@ -12,7 +12,7 @@ interface Updates { providers: string[]; pinned: string[]; previous: Record<stri
 
 const providerNames: Record<string, string> = { openai: 'OpenAI', xai: 'xAI', 'opencode-go': 'OpenCode Go', 'claude-agent': 'Claude Agent' };
 // Fable is left out because some plans bill it as pay-as-you-go credits.
-const versioned = /^(openai\/gpt-|xai\/grok-|opencode-go\/(?:grok-|deepseek-v|glm-)|claude-agent\/(?:claude-)?(?:opus|sonnet|haiku)-)([1-9]\d{0,3})(?:[.-](\d{1,3}))?((?:-[a-z]+)*)#([a-z]+)$/;
+const versioned = /^(openai\/gpt-|xai\/grok-|opencode-go\/(?:grok-|deepseek-v|glm-|kimi-k|qwen|minimax-m)|claude-agent\/(?:claude-)?(?:opus|sonnet|haiku)-)([1-9]\d{0,3})(?:[.-](\d{1,3}))?((?:-[a-z]+)*)#([a-z]+)$/;
 const retryAfterMs = 24 * 60 * 60 * 1000;
 
 // Two references are the same line when only the version differs, including suffix and effort.
@@ -66,6 +66,24 @@ function findUpgrades(references: Iterable<string>, catalogue: HostCatalogue, { 
         }
     }
     return upgrades;
+}
+
+type GoModel = { id: string; go: { monthly_usage: Record<string, number> | null }; cost: { text: { input: { price: number; cache?: { read?: number } }; output: { price: number } } } };
+
+// Go models share one allowance. Each lists the monthly usage it would get alone, so price divided by that is how fast it drains.
+async function goDrain() {
+    const response = await fetch('https://opencode.ai/inference/go/v1/models', { signal: AbortSignal.timeout(5000), redirect: 'error' });
+    const { data } = await boundedResponseJson(response, 'OpenCode Go model list failed', 4 * 1024 * 1024) as { data: GoModel[] };
+    return new Map(data.map(({ id, go, cost: { text } }) => [`opencode-go/${id}`, ['go', 'go-plus', 'go-teams'].flatMap(plan =>
+        [text.input.price, text.input.cache?.read, text.output.price].map(price => Number(price) / Number(go.monthly_usage?.[plan])))]));
+}
+
+// Naru cannot see the plan or the token mix, so compare the worst case. Returns nothing when the new model costs about the same.
+function drainWarning(from: string, to: string, drain: Map<string, number[]>) {
+    const before = drain.get(from), after = drain.get(to) ?? [];
+    const ratio = Math.max(...after.map((value, i) => value / (before?.[i] ?? NaN)).filter(value => !Number.isNaN(value)));
+    if (!Number.isFinite(ratio)) return `Naru could not check how fast ${to} uses your OpenCode Go allowance compared with ${from}`;
+    if (ratio >= 1.5) return `${to} can use your OpenCode Go allowance up to about ${Number(ratio.toPrecision(2))} times faster than ${from}`;
 }
 
 // Returns the failure per model, or null when the subscription answered with that exact model.
@@ -165,6 +183,20 @@ export async function manageModels(root: string, executable: string, env: NodeJS
                 notes.add(`Skipped ${model}: it failed an access check in the last day. Try again now with naru models --refresh.`);
                 changes.delete(from);
             }
+        }
+        const goChanges = [...changes].filter(([from]) => from.startsWith('opencode-go/'));
+        if (goChanges.length) {
+            const drain = await goDrain().catch(() => new Map<string, number[]>()), warnings = new Set<string>();
+            for (const [from, to] of goChanges) {
+                const warning = drainWarning(modelOf(from), modelOf(to), drain);
+                if (!warning) continue;
+                if (command === '--auto') {
+                    notes.add(`Kept ${modelOf(from)}: ${warning}. To switch anyway, run naru models --refresh.`);
+                    changes.delete(from);
+                } else warnings.add(`Warning: ${warning}.`);
+            }
+            // Say this before the switch, not in the summary after it.
+            if (warnings.size) process.stderr.write([...warnings].join('\n') + '\n');
         }
         if (apply && changes.size) {
             // Efforts of one model share its access, so send one message per model.
